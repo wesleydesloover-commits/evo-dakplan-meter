@@ -1735,7 +1735,7 @@ function updateSteps() {
 const TOUR = [
   { h: 'Welkom bij de EVO Dakplan Meter', p: ['Met deze app meet je op een dakplan waar het dakhekwerk komt. De app geeft de lengtes per stuk, de hoeken en de uiteinden.', 'Daarna rekent de app zelf de stuklijst uit (staanders, contragewichten, buizen, hoeken, doppen, schroeven) en maakt een pdf met het plan en de stuklijst. Alles blijft op je eigen computer.'],
     svg: '<svg width="460" height="150" viewBox="0 0 460 150"><rect x="20" y="20" width="150" height="110" fill="#fff" stroke="#94a3b8"/><rect x="45" y="45" width="100" height="60" fill="none" stroke="#111" stroke-width="2"/><path d="M45 45h100v60H45z" fill="none" stroke="#e0611a" stroke-width="4"/><text x="95" y="122" font-size="11" text-anchor="middle" fill="#475569">dakplan</text><path d="M190 75h60" stroke="#e0611a" stroke-width="4" marker-end="url(#ar)"/><defs><marker id="ar" markerWidth="8" markerHeight="8" refX="4" refY="4" orient="auto"><path d="M0 0L8 4L0 8z" fill="#e0611a"/></marker></defs><rect x="270" y="30" width="170" height="90" fill="#fff" stroke="#16a34a"/><g font-size="11" fill="#111"><text x="280" y="50">Tracé 1   13,67 m   Buitenhoek</text><text x="280" y="68">Tracé 1   11,62 m   Buitenhoek</text><text x="280" y="86">Tracé 1   38,66 m   Vrij uiteinde</text></g><text x="355" y="112" font-size="11" text-anchor="middle" fill="#16a34a">stuklijst</text></svg>' },
-  { h: 'Stap 1: plan openen', p: ['Klik op <b>Plan of mail openen</b>, of sleep het bestand op het grijze vlak.', 'Dat kan een pdf zijn, een foto (jpg, png) of een mail uit Outlook (.msg of .eml). Bij een mail leest de app de tekst (lengtes zoals 12,5 m) en toont de bijlagen en afbeeldingen: klik er een aan om ze als plan te openen.', 'Bij een pdf leest de app de lijnen, de maatgetallen en het titelblok. Getallen in een foto of scan kan de app (nog) niet lezen: daar stel je de schaal zelf in.'],
+  { h: 'Stap 1: plan openen', p: ['Klik op <b>Plan of mail openen</b>, of sleep het bestand op het grijze vlak.', 'Dat kan een pdf zijn, een foto (jpg, png) of een mail uit Outlook (.msg of .eml). Bij een mail leest de app de tekst (lengtes zoals 12,5 m) en toont de bijlagen en afbeeldingen: klik er een aan om ze als plan te openen.', 'Bij een pdf leest de app de lijnen, de maatgetallen en het titelblok. Op een foto of luchtfoto zoekt de app een getekende lijn en leest ze de maten (uit de mail en op de foto zelf). Bij twijfel neemt ze de veilige schaal, met de grootste lengte.'],
     svg: '<svg width="460" height="150" viewBox="0 0 460 150"><rect x="150" y="20" width="290" height="115" rx="6" fill="#8b93a1"/><text x="295" y="85" font-size="13" text-anchor="middle" fill="#fff">Sleep een dakplan hierheen</text><rect x="30" y="40" width="60" height="75" fill="#fff" stroke="#dc2626" stroke-width="2"/><text x="60" y="82" font-size="14" text-anchor="middle" fill="#dc2626" font-weight="bold">PDF</text><path d="M95 78q40-30 80 0" fill="none" stroke="#e0611a" stroke-width="3" stroke-dasharray="6 4"/></svg>' },
   { h: 'Stap 2: schaal nakijken', p: ['De app leest de schaal zelf: eerst uit de maatgetallen op het plan, anders uit het titelblok (bv. 1:50). Staat rechts een <b>groene</b> schaal, dan is het goed. Meet ter controle één gekende maat met <b>Meten</b>.', 'Staat er rood? Klik op <b>Schaal</b> en dan op een maatgetal op het plan, bv. 2200. De app zoekt de maatlijn zelf en vraagt of het mm, cm of m is.'],
     svg: '<svg width="460" height="150" viewBox="0 0 460 150"><path d="M80 90h300M80 80v20M380 80v20" stroke="#111" stroke-width="2"/><rect x="200" y="58" width="60" height="22" fill="rgba(31,111,235,.15)" stroke="#1f6feb" stroke-width="2"/><text x="230" y="74" font-size="15" text-anchor="middle">2200</text><path d="M262 82l14 34 5-13 13 5z" fill="#111"/><text x="230" y="135" font-size="12" text-anchor="middle" fill="#16a34a" font-weight="bold">Schaal: 1:50</text></svg>' },
@@ -1980,9 +1980,51 @@ function autoImageTrace() {
   const p = P();
   S.imgCand = [];
   if (known && !p.cals.length && !p.preset) { S.imgCand.push({ a: shortS.a, b: shortS.b, m: known, auto: 'korte zijde' }); applyImgScale(); }
-  setMode('edit'); setHint(scaleXY() ? 'Tracé gelegd op de getekende lijn. Kijk de lengtes en de uiteinden na.' : 'Tracé gelegd op de getekende lijn. Geef nog een lengte op voor de schaal.');
-  imageTraceInfo();
+  setMode('edit');
+  if (p.preset || (p.cals.length && !p.cals[0].auto)) { setHint('Tracé gelegd op de getekende lijn.'); return true; }
+  setHint('Tracé gelegd op de getekende lijn. Maten op de foto lezen…');
+  ocrImageLengths(S.img).then(words => {
+    S.ocrWords = words; addOcrCandidates(words, segs, totPx); applyImgScale();
+    if (!scaleXY()) imageTraceInfo();
+    else setHint(imgScaleMsg());
+  }).catch(e => { console.error(e); if (!scaleXY()) imageTraceInfo(); else setHint(imgScaleMsg() + ' (Maten op de foto lezen lukte niet.)'); });
   return true;
+}
+// Tekstherkenning (tesseract.js, draait lokaal in de browser; de bestanden staan naast de app in ocr/)
+let ocrWorker = null;
+async function ocrImageLengths(img) {
+  if (!window.Tesseract) await new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = 'ocr/tesseract.min.js'; sc.onload = res; sc.onerror = () => rej(new Error('ocr niet beschikbaar')); document.head.appendChild(sc); });
+  if (!ocrWorker) ocrWorker = await Tesseract.createWorker('eng', 1, { workerPath: new URL('ocr/worker.min.js', location.href).href, corePath: new URL('ocr/', location.href).href, langPath: new URL('ocr/', location.href).href, gzip: true, workerBlobURL: false });
+  const W0 = img.naturalWidth, H0 = img.naturalHeight; const f = Math.min(3, Math.max(1, 2400 / Math.max(W0, H0)));
+  const cv = document.createElement('canvas'); cv.width = Math.round(W0 * f); cv.height = Math.round(H0 * f); const cx = cv.getContext('2d'); cx.imageSmoothingQuality = 'high'; cx.drawImage(img, 0, 0, cv.width, cv.height);
+  const r = await ocrWorker.recognize(cv);
+  return (r.data.words || []).map(w => ({ t: w.text, c: w.confidence, x: (w.bbox.x0 + w.bbox.x1) / 2 / f, y: (w.bbox.y0 + w.bbox.y1) / 2 / f, line: w.line && w.line.text }));
+}
+// Lengtes uit de herkende tekst: een getal met m/meter erbij, of naast "Lengte/Length/Afstand/Distance" = totale lengte van de getekende lijn
+function addOcrCandidates(words, segs, totPx) {
+  const num = (t) => { const m = /^(\d{1,4})[.,](\d{1,3})$|^(\d{1,4})$/.exec(t.replace(/[^\d.,]/g, '')); if (!m) return null; return m[3] ? Number(m[3]) : Number(m[1] + '.' + m[2]); };
+  const found = [];
+  words.forEach((w, i) => {
+    const v = num(w.t); if (v == null || v <= 0.3 || v > 2000 || !/\d/.test(w.t)) return;
+    const unit = /\d\s*m$/i.test(w.t) || (words[i + 1] && /^(m|meter|meters|mtr)\b/i.test(words[i + 1].t));
+    const tot = /(lengte|length|afstand|distance|totaal|total)/i.test(w.line || '') || (words[i - 1] && /^(lengte|length|afstand|distance)/i.test(words[i - 1].t));
+    if (unit || tot) found.push({ v, tot, unit, t: w.t });
+  });
+  S.ocrFound = found;
+  const a0 = S.imgLine.pts[0];
+  // de totale lengte: de grootste gevonden lengte (bij "Lengte" of met eenheid) hoort bij de hele lijn
+  const totals = found.filter(f => f.tot); const pick = totals.length ? totals : found;
+  if (!pick.length) return;
+  const v = Math.max(...pick.map(f => f.v));
+  // controle: geeft die lengte voor de kortste zijde iets geloofwaardigs (0,3 tot 500 m)?
+  const per = v / totPx; const shortM = Math.min(...segs.map(q => q.L)) * per; if (shortM < 0.3 || v > 5000) return;
+  S.imgCand = (S.imgCand || []).filter(c => c.auto !== 'foto'); S.imgCand.push({ a: a0, b: { x: a0.x + totPx, y: a0.y }, m: v, auto: 'foto' });
+}
+function imgScaleMsg() {
+  const sc = scaleXY(); if (!sc) return ''; const c = P().cals[0]; const t = P().traces[0]; const L = t ? pieces(t, sc).reduce((x, p) => x + p.len, 0) : 0;
+  const lab = (c) => c.auto === 'korte zijde' ? `korte zijde ${fmt(c.m)} m uit de mail` : c.auto === 'foto' ? `${fmt(c.m)} m gelezen op de foto` : c.auto === 'totaal' ? `${fmt(c.m)} m ingegeven` : 'eigen schaal';
+  const alt = (S.imgCand || []).length > 1 ? ` Van ${S.imgCand.length} mogelijke schalen (${S.imgCand.map(lab).join(', ')}) nam de app de veilige, met de grootste lengte.` : '';
+  return `Schaal automatisch: ${c ? lab(c) : ''}. Tracé ${fmt(L)} m.${alt} Kijk de uiteinden na.`;
 }
 // meerdere mogelijke schalen (korte zijde uit de mail, totale lengte van de foto): neem altijd de veilige, die de grootste lengte geeft
 function applyImgScale() {
@@ -1997,8 +2039,8 @@ function imageTraceInfo() {
   const cal = P().cals[0];
   modal(`<h3>Getekende lijn gevonden op de foto</h3>
     <p>De app vond een ${r.hue} lijn met ${m} stuk${m > 1 ? 'ken' : ''} (${r.closed ? 'gesloten' : 'open'}) en legde het tracé erop.</p>
-    ${sc ? `<p>Schaal: ${cal && cal.auto === 'korte zijde' ? `de kortste zijde = <b>${fmt(cal.m)} m</b> (uit de mail)` : cal && cal.auto === 'totaal' ? `de totale lengte = <b>${fmt(cal.m)} m</b> (ingegeven)` : esc(sc.src)}. Daarmee: ${segs.map(v => fmt(v) + ' m').join(' + ')} = <b>${fmt(tot)} m</b>.${(S.imgCand || []).length > 1 ? ` <span class="okc">Van ${S.imgCand.length} mogelijke schalen nam de app de veilige: die met de grootste lengte, zodat er nooit te weinig materiaal is.</span> <span class="mute">(${S.imgCand.map(c => c.auto + ' ' + fmt(c.m) + ' m: ' + fmt(c.m / Math.hypot(c.b.x - c.a.x, c.b.y - c.a.y) * totPx) + ' m').join(', ')})</span>` : ''} De stuklijst rondt per tracé naar boven af.</p>` : '<p class="warn">Nog geen schaal: geef hieronder een lengte die je kent.</p>'}
-    <p>Staat op de foto de totale lengte van de lijn (bv. de meetlat van Google Earth of Geopunt)? Typ ze hier, dan zet de app de schaal daarop. Getallen <i>in</i> de foto leest de app niet zelf.</p>
+    ${sc ? `<p>Schaal: ${cal && cal.auto === 'korte zijde' ? `de kortste zijde = <b>${fmt(cal.m)} m</b> (uit de mail)` : cal && cal.auto === 'totaal' ? `de totale lengte = <b>${fmt(cal.m)} m</b> (ingegeven)` : cal && cal.auto === 'foto' ? `de totale lengte = <b>${fmt(cal.m)} m</b> (gelezen op de foto)` : esc(sc.src)}. Daarmee: ${segs.map(v => fmt(v) + ' m').join(' + ')} = <b>${fmt(tot)} m</b>.${(S.imgCand || []).length > 1 ? ` <span class="okc">Van ${S.imgCand.length} mogelijke schalen nam de app de veilige: die met de grootste lengte, zodat er nooit te weinig materiaal is.</span> <span class="mute">(${S.imgCand.map(c => c.auto + ' ' + fmt(c.m) + ' m: ' + fmt(c.m / Math.hypot(c.b.x - c.a.x, c.b.y - c.a.y) * totPx) + ' m').join(', ')})</span>` : ''} De stuklijst rondt per tracé naar boven af.</p>` : '<p class="warn">Nog geen schaal: geef hieronder een lengte die je kent.</p>'}
+    <p>Staat op de foto de totale lengte van de lijn (bv. de meetlat van Google Earth of Geopunt)? Typ ze hier als de app ze niet zelf kon lezen. Bij meerdere maten neemt de app altijd de veilige (grootste lengte).</p>
     <div class="row"><label>Totale lengte van de lijn (m)</label><input id="imTot" style="width:90px" placeholder="bv. 31,70"> <button class="prim" id="imOk">Schaal hierop zetten</button></div>
     ${S.mailLengths.length ? '<div class="row"><span class="mute">Of de kortste zijde is:</span> ' + S.mailLengths.map(v => `<button data-ms="${v}">${fmt(v)} m</button>`).join(' ') + '</div>' : ''}
     <p class="mute" style="font-size:12px">Een luchtfoto is nooit helemaal op schaal: reken op een paar procent verschil. Kijk de uiteinden na (tegen een muur of vrij).</p>
@@ -2020,7 +2062,7 @@ function showMail() {
     <h3 style="margin-top:12px">Afbeeldingen en plannen in de mail</h3>
     ${usable.length ? '<div style="display:flex;flex-wrap:wrap;gap:8px">' + usable.map(a => /pdf/i.test(a.type + a.name) ? `<button data-att="${a.i}" style="width:160px;height:120px">PDF<br>${esc(a.name)}</button>` : `<button data-att="${a.i}" style="padding:2px;width:160px;height:120px;overflow:hidden"><img src="${URL.createObjectURL(new Blob([a.data], { type: a.type || guessType(a.name) }))}" style="max-width:150px;max-height:110px"></button>`).join('') + '</div>' : '<p class="mute">Geen bruikbare afbeeldingen of pdf-bestanden gevonden.</p>'}
     ${hidden ? `<p class="mute" style="font-size:12px">${hidden} kleine afbeelding(en) verborgen (logo's, iconen).</p>` : ''}
-    <p class="mute" style="font-size:12px">Klik een afbeelding om ze als plan te openen. Stel daarna de schaal in met een lengte die je kent (bv. uit de tekst hierboven) en klik het tracé. Getallen <i>in</i> een afbeelding leest de app niet: die moet je zelf overnemen.</p>
+    <p class="mute" style="font-size:12px">Klik een afbeelding om ze als plan te openen. Staat er een getekende lijn op (bv. de meetlijn van Google Earth), dan legt de app het tracé erop en zet ze de schaal zelf met de maten uit de mail en op de foto.</p>
     <button onclick="closeModal()">Sluiten</button>`);
   document.querySelectorAll('#modalCard [data-att]').forEach(b => b.onclick = async () => {
     const a = m.atts[Number(b.dataset.att)]; closeModal();
@@ -2245,7 +2287,8 @@ function secMaxLen() { return /21/.test(calcOpts().nksec || '') ? 21 : 12; }
 function offStart(type, P_) { if (!type) return 0; if (/^Muur/.test(type)) return P_.muur; if (type === 'Buitenhoek') return P_.bu_uit; if (type === 'Binnenhoek') return P_.bi_uit; return 0; }
 function offEnd(type, P_) { if (/^Muur/.test(type)) return P_.muur; if (type === 'Buitenhoek') return P_.bu_in; if (type === 'Binnenhoek') return P_.bi_in; return 0; }
 function stijlCount(len, startT, endT, P_) {
-  const F = Math.ceil(Math.round(len * 1e6) / 1e6); const J = F - offStart(startT, P_) - offEnd(endT, P_);
+  // zelfde rekenwijze als de stuklijst: op de echte lengte, niet op de naar boven afgeronde
+  const J = len - offStart(startT, P_) - offEnd(endT, P_);
   let L = Math.max(P_.min, J <= 0 ? 1 : Math.ceil(Math.round(J / P_.s * 1e6) / 1e6) + 1);
   return L - (startT === 'Poortje' ? 1 : 0) - (endT === 'Poortje' ? 1 : 0);
 }
@@ -2287,7 +2330,11 @@ function hekwerkGeom(t, sc) {
         let d = sec.n === 1 ? (sec.s0 + sec.s1) / 2 : sec.s0 + (sec.s1 - sec.s0) * j / (sec.n - 1);
         if (sec.s1 < sec.s0) d = (sec.s0 + sec.s1) / 2;
         const q = at(d); const end = (k === 0 && j === 0 && isEndS) || (k === K - 1 && j === sec.n - 1 && isEndE);
-        out.posts.push({ p: q.p, d: q.d, nrm: q.nrm, blocks: end ? 3 : 2, W });
+        let dd = q.d, nn = q.nrm;
+        // neerklapbaar: aan een hoek staat de steun op een voet die 32° van de hoek weg draait (WV817010/011), zo raken de steunen elkaar niet
+        const cs = (k === 0 && j === 0 && /hoek/i.test(startT || '')) ? 1 : (k === K - 1 && j === sec.n - 1 && /hoek/i.test(pc.after || '')) ? -1 : 0;
+        if (key === 'nk' && cs) { const c = Math.cos(32 * Math.PI / 180), sn = Math.sin(32 * Math.PI / 180) * cs; nn = { x: q.nrm.x * c + q.d.x * sn, y: q.nrm.y * c + q.d.y * sn }; dd = { x: q.d.x * c - q.nrm.x * sn, y: q.d.y * c - q.nrm.y * sn }; }
+        out.posts.push({ p: q.p, d: dd, nrm: nn, blocks: end ? 3 : 2, W });
       }
     });
   });
@@ -2515,7 +2562,7 @@ function help() {
   <ul><li>Online: <a href="https://cloudconvert.com/dwg-to-pdf" target="_blank" rel="noopener">CloudConvert DWG naar PDF</a>. Let op: het plan wordt dan naar een externe dienst gestuurd; doe dat niet bij vertrouwelijke plannen.</li>
   <li>Op je pc, gratis van Autodesk: <a href="https://www.autodesk.com/eu/products/dwg/viewers" target="_blank" rel="noopener">DWG TrueView</a> (Windows), afdrukken naar pdf. Kies afdrukken op schaal (bv. 1:100), dan kan je hier de schaal kiezen.</li>
   <li>Of vraag de architect om een pdf. Een pdf rechtstreeks uit het tekenprogramma is het beste: dan werkt snappen.</li></ul>
-  <p class="mute">Alles gebeurt in je eigen browser. Het plan wordt nergens naartoe gestuurd. EVO Dakplan Meter v1.8.2, gebouwd met PDF.js (Apache 2.0), pdf-lib (MIT) en msgreader (Apache 2.0).</p>
+  <p class="mute">Alles gebeurt in je eigen browser. Het plan wordt nergens naartoe gestuurd. EVO Dakplan Meter v1.8.3, gebouwd met PDF.js (Apache 2.0), tesseract.js (Apache 2.0), pdf-lib (MIT) en msgreader (Apache 2.0).</p>
   <button class="prim" onclick="closeModal()">Sluiten</button>`);
 }
 
