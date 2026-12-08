@@ -165,6 +165,7 @@ details#advanced summary{cursor:pointer;font-size:13px;margin:12px 0 4px;color:v
   <h2>Overige</h2>
   <div class="box">
     <div class="row"><label>Decimaalteken voor Excel</label><select id="selDec"><option value=",">komma (12,77)</option><option value=".">punt (12.77)</option></select></div>
+    <div class="row"><label>Breedte poortopening</label><input type="number" id="inGateW" value="0.58" min="0" max="3" step="0.01" style="width:70px"> m <span class="mute">wordt afgetrokken van de stukken naast de poort. 0,58 m = poort uit de fiche EVOAPCP580, nog te bevestigen.</span></div>
     <div class="row"><label>Hoek vanaf</label><input type="number" id="inAng" value="15" min="1" max="60" style="width:60px"> <span class="mute">graden. Een kleinere knik telt niet als hoek.</span></div>
   </div>
   </details>
@@ -994,6 +995,15 @@ function pieces(t, sc) {
       else if (vi.ang >= 1) cur.warn.push(vi.ang);
     }
   }
+  // poortopening aftrekken: poort tussen 2 stukken = halve breedte aan elke kant, poort aan het uiteinde = volle breedte
+  const gw = Math.max(0, Number(($('inGateW') || {}).value) || 0);
+  if (gw > 0) out.forEach((pc, k) => {
+    const prevGate = k === 0 ? (t.closed ? out[out.length - 1].after === 'Poortje' : false) : out[k - 1].after === 'Poortje';
+    let d = 0;
+    if (k === 0 && !t.closed && t.start === 'Poortje') d += gw; else if (prevGate) d += gw / 2;
+    if (pc.after === 'Poortje') d += (k === out.length - 1 && !t.closed) ? gw : gw / 2;
+    if (d) { pc.gross = pc.len; pc.len = Math.max(0, pc.len - d); }
+  });
   out.forEach(pc => { const a = pc.warn; pc.warn = a.length ? [a.length === 1 ? `knik van ${fmt(a[0], 0)}° samengevoegd` : `${a.length} kleine knikken (tot ${fmt(Math.max(...a), 0)}°) samengevoegd, wellicht een gebogen stuk`] : []; });
   return out;
 }
@@ -1615,7 +1625,7 @@ function refreshSide() {
             <div class="mute" style="font-size:12px">De streepjes langs het tracé wijzen naar het dak. Hoek naar het dak toe = buitenhoek, van het dak weg = binnenhoek.</div>`;
       if (ps) {
         h += '<table><tr><th>Stuk</th><th class="num">Lengte</th><th>Na dit stuk</th></tr>';
-        ps.forEach((pc, k) => { h += `<tr><td>${k + 1}${pc.warn.length ? ` <span class="warn" title="${pc.warn.join(', ')}">⚠</span>` : ''}</td><td class="num">${fmt(pc.len)} m</td><td>${pc.after}</td></tr>`; });
+        ps.forEach((pc, k) => { h += `<tr><td>${k + 1}${pc.warn.length ? ` <span class="warn" title="${pc.warn.join(', ')}">⚠</span>` : ''}</td><td class="num"${pc.gross != null ? ` title="gemeten ${fmt(pc.gross)} m, min poortopening"` : ''}>${fmt(pc.len)} m${pc.gross != null ? ' <span class="mute">(-poort)</span>' : ''}</td><td>${pc.after}</td></tr>`; });
         h += '</table>';
         const ws = ps.flatMap(pc => pc.warn); if (ws.length) h += `<div class="warn" style="font-size:12px">⚠ ${[...new Set(ws)].join('; ')}</div>`;
       }
@@ -1979,7 +1989,7 @@ function help() {
   <ul><li>Online: <a href="https://cloudconvert.com/dwg-to-pdf" target="_blank" rel="noopener">CloudConvert DWG naar PDF</a>. Let op: het plan wordt dan naar een externe dienst gestuurd; doe dat niet bij vertrouwelijke plannen.</li>
   <li>Op je pc, gratis van Autodesk: <a href="https://www.autodesk.com/eu/products/dwg/viewers" target="_blank" rel="noopener">DWG TrueView</a> (Windows), afdrukken naar pdf. Kies afdrukken op schaal (bv. 1:100), dan kan je hier de schaal kiezen.</li>
   <li>Of vraag de architect om een pdf. Een pdf rechtstreeks uit het tekenprogramma is het beste: dan werkt snappen.</li></ul>
-  <p class="mute">Alles gebeurt in je eigen browser. Het plan wordt nergens naartoe gestuurd. EVO Dakplan Meter v1.6, gebouwd met PDF.js (Apache 2.0), pdf-lib (MIT) en msgreader (Apache 2.0).</p>
+  <p class="mute">Alles gebeurt in je eigen browser. Het plan wordt nergens naartoe gestuurd. EVO Dakplan Meter v1.6.1, gebouwd met PDF.js (Apache 2.0), pdf-lib (MIT) en msgreader (Apache 2.0).</p>
   <button class="prim" onclick="closeModal()">Sluiten</button>`);
 }
 
@@ -2018,6 +2028,8 @@ $('selDec').value = localStorage.getItem('evo-meter:dec') || ',';
 $('selDec').onchange = () => localStorage.setItem('evo-meter:dec', $('selDec').value);
 $('inAng').value = localStorage.getItem('evo-meter:ang') || '15';
 $('inAng').addEventListener('change', () => localStorage.setItem('evo-meter:ang', $('inAng').value));
+$('inGateW').value = localStorage.getItem('evo-meter:gatew') || '0.58';
+$('inGateW').addEventListener('change', () => { localStorage.setItem('evo-meter:gatew', $('inGateW').value); refreshSide(); draw(); });
 stage.addEventListener('dragover', e => { e.preventDefault(); });
 stage.addEventListener('drop', e => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) openFile(f).catch(err => fail(err)); });
 function fail(err) { console.error(err); modal(`<h3>Er ging iets mis</h3><p>${String(err && err.message || err)}</p><button onclick="closeModal()">OK</button>`); setHint('Fout bij het laden.'); }
