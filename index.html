@@ -95,7 +95,10 @@ table.sl tr.zero td{color:#c0c4cc}.sl-sum{display:flex;flex-wrap:wrap;gap:6px 18
     <button data-mode="auto" class="auto" title="Klik op het dakvlak: de app stelt het tracé langs de dakrand voor (A)">Automatisch tracé</button>
     <button data-mode="trace" title="Zelf het tracé aanklikken, punt per punt (T)">Zelf klikken</button>
     <button data-mode="follow" title="Klik op een lijn: de app volgt de aaneengesloten lijn van dezelfde kleur en dikte (V)">Volg lijn</button>
-    <button data-mode="edit" title="Punten verslepen, toevoegen of wissen (B)">Aanpassen</button>
+    <button data-mode="edit" title="Punten verslepen (B)">Aanpassen</button>
+    <button data-mode="cut" title="Klik op een stuk van het tracé om het weg te knippen (X)">✂ Stuk wegknippen</button>
+    <button data-mode="delpt" title="Klik op een punt om het te wissen">Punt wissen</button>
+    <button data-mode="addpt" title="Klik op het tracé om er een punt bij te zetten">Punt toevoegen</button>
     <button data-mode="gate" title="Optie: enkel als er een poort besteld wordt. Klik op het tracé waar de poort komt (P)">Poort (optie)</button>
     <button data-mode="measure" title="Afstand meten ter controle (M)">Meten</button>
   </div>
@@ -125,7 +128,7 @@ table.sl tr.zero td{color:#c0c4cc}.sl-sum{display:flex;flex-wrap:wrap;gap:6px 18
       <li data-s="1"><b>Plan openen.</b> Sleep een pdf, foto of mail op het grijze vlak.</li>
       <li data-s="2"><b>Schaal nakijken.</b> Groen = goed. Rood? Klik <b>Schaal</b> en dan op een maatgetal op het plan.</li>
       <li data-s="3"><b>Automatisch tracé</b> (gele knop) en klik op een vrije plek op het dak. Lukt het niet: <b>Zelf klikken</b>, hoek per hoek.</li>
-      <li data-s="4"><b>Nakijken.</b> Loopt de lijn langs de dakrand? Punt verkeerd: <b>Aanpassen</b> en verslepen.<br><span class="mute">Optie: komt er een poort, kies <b>Poort (optie)</b> en klik op de lijn. Standaard geen poort.</span></li>
+      <li data-s="4"><b>Nakijken.</b> Loopt de lijn langs de dakrand? Punt verkeerd: <b>Aanpassen</b> en verslepen. Stuk te veel: <b>✂ Stuk wegknippen</b> en klik op dat stuk. Ook: <b>Punt wissen</b>, <b>Punt toevoegen</b>.<br><span class="mute">Optie: komt er een poort, kies <b>Poort (optie)</b> en klik op de lijn. Standaard geen poort.</span></li>
       <li data-s="5"><b>Uiteinden nakijken</b> hieronder bij elk tracé (aan een schacht: staander op 0,3 m met dop, zoals Delta Plus). Klik dan <b>Stuklijst</b>: kies het systeem en download als Excel-bestand of pdf. <b>Plan exporteren</b> geeft het plan met hekwerk en stuklijst.</li>
     </ol>
   </div>
@@ -1000,7 +1003,7 @@ async function loadPdfjs() {
 function scaleXY() {
   const p = P();
   const cals = p.cals.filter(c => c.m > 0);
-  if (cals.length === 1) { const c = cals[0]; const d = Math.hypot(c.b.x - c.a.x, c.b.y - c.a.y); return { sx: c.m / d, sy: c.m / d, src: 'kalibratie' }; }
+  if (cals.length === 1) { const c = cals[0]; const d = Math.hypot(c.b.x - c.a.x, c.b.y - c.a.y); return { sx: c.m / d, sy: c.m / d, src: c.auto === 'korte zijde' ? `korte zijde ${fmt(c.m)} m (mail)` : c.auto === 'foto' ? `${fmt(c.m)} m gelezen op de foto` : c.auto ? `totale lengte ${fmt(c.m)} m` : 'kalibratie' }; }
   if (cals.length >= 2) {
     const [c1, c2] = cals;
     const h = (c) => Math.abs(c.b.x - c.a.x) > 4 * Math.abs(c.b.y - c.a.y);
@@ -1094,8 +1097,8 @@ async function showPage(n) {
   if (au && au.n >= 2 && !P().cals.length && !P().preset) setHint(`Schaal automatisch bepaald: 1:${au.S}, uit ${au.n} maten op het plan (maten in ${au.unit}). Controleer met Meten (M) op een maat, of klik met Schaal op een maatgetal.`);
   else if (!scaleXY()) setHint('Geen schaal gevonden op het plan. Kies hiernaast de schaal die op het plan staat (bv. 1:100), of klik met Schaal op een maatgetal (bv. 2200).');
   else if (au && au.title && !(au.n >= 2)) setHint(`Schaal 1:${au.title[0]} uit het titelblok toegepast. Controleer met Meten (M) op een gekende maat.`);
-  if (S.kind === 'img' && !S.pendingRestore) { try { autoImageTrace(); } catch (e) { console.error(e); } }
-  if (S.kind === 'pdf' && scaleXY() && !P().traces.length && !S.pendingRestore) {
+  if (S.kind === 'img') { try { autoImageTrace(); } catch (e) { console.error(e); } }
+  if (S.kind === 'pdf' && scaleXY() && !P().traces.length) {
     setHint('Dakrand zoeken…'); await new Promise(r => setTimeout(r, 30));
     try { if (!autoFindRoof(true)) setHint('Het dak werd niet automatisch gevonden. Klik op Automatisch tracé en dan op een vrije plek op het dak.'); } catch (e) { console.error(e); }
   }
@@ -1403,7 +1406,7 @@ function draw() {
   }
   // kalibratielijnen
   if (S.hlObst) { const q = W2S(S.hlObst); ctx.strokeStyle = '#dc2626'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(q.x, q.y, 26, 0, 7); ctx.stroke(); }
-  P().cals.forEach((c, i) => { if (c.auto === 'totaal') return; lineDash(ctx, W2S(c.a), W2S(c.b), '#1f6feb'); label(ctx, mid(W2S(c.a), W2S(c.b)), `K${i + 1}: ${fmt(c.m, 3)} m`, 6, -8, '#1f6feb'); });
+  P().cals.forEach((c, i) => { if (c.auto && c.auto !== 'korte zijde') return; lineDash(ctx, W2S(c.a), W2S(c.b), '#1f6feb'); label(ctx, mid(W2S(c.a), W2S(c.b)), `K${i + 1}: ${fmt(c.m, 3)} m`, 6, -8, '#1f6feb'); });
   for (const tmp of [S.cal, S.meas]) if (tmp && tmp.a) {
     const b = tmp.b || S.mouse; if (!b) continue; lineDash(ctx, W2S(tmp.a), W2S(b), tmp === S.cal ? '#1f6feb' : '#111');
     const L = distM(tmp.a, b, sc); if (L != null) label(ctx, W2S(b), fmt(L, 3) + ' m', 14, -14, '#111');
@@ -1420,6 +1423,8 @@ function draw() {
     else if (S.mouse.type === 'op lijn') { ctx.beginPath(); ctx.arc(q.x, q.y, 6, 0, 7); ctx.stroke(); }
     else if (S.mouse.type === 'haaks') { ctx.strokeRect(q.x - 5, q.y - 5, 10, 10); ctx.beginPath(); ctx.moveTo(q.x - 5, q.y); ctx.lineTo(q.x, q.y); ctx.lineTo(q.x, q.y + 5); ctx.stroke(); }
   }
+  if ((S.mode === 'cut' || S.mode === 'addpt') && S.hoverCut) { const t = P().traces[S.hoverCut.ti]; if (t) { const n = t.pts.length; const a = W2S(t.pts[S.hoverCut.i]), b = W2S(t.pts[(S.hoverCut.i + 1) % n]); ctx.strokeStyle = S.mode === 'cut' ? '#dc2626' : '#16a34a'; ctx.lineWidth = 7; ctx.globalAlpha = 0.7; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); ctx.globalAlpha = 1; } }
+  if (S.mode === 'delpt' && S.hoverPt) { const t = P().traces[S.hoverPt.ti]; if (t && t.pts[S.hoverPt.vi]) { const q = W2S(t.pts[S.hoverPt.vi]); ctx.strokeStyle = '#dc2626'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(q.x, q.y, 11, 0, 7); ctx.stroke(); } }
   if (S.mode === 'follow' && S.hoverSeg != null) {
     const s = S.segs, i = S.hoverSeg; const a = W2S({ x: s[4*i], y: s[4*i+1] }), b = W2S({ x: s[4*i+2], y: s[4*i+3] });
     ctx.strokeStyle = '#ff00c8'; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
@@ -1517,6 +1522,8 @@ window.addEventListener('mousemove', e => {
   $('pos').textContent = '';
   S.hoverText = S.mode === 'cal' && !(S.cal && S.cal.a && !S.cal.b) ? textAt(w.x, w.y) : null;
   if (S.mode === 'follow') { S.hoverSeg = pickSeg(w.x, w.y); S.mouse = null; }
+  else if (S.mode === 'cut' || S.mode === 'addpt') { S.hoverCut = hitTrace(sx, sy); S.mouse = null; }
+  else if (S.mode === 'delpt') { S.hoverPt = hitVertex(sx, sy); S.mouse = null; }
   else if (S.mode !== 'pan') S.mouse = snapped(e);
   $('snapInfo').textContent = S.mouse && S.mouse.type ? 'snap: ' + S.mouse.type : '';
   draw();
@@ -1572,7 +1579,35 @@ function click(e) {
     draw();
   } else if (S.mode === 'edit') {
     selectAt(evPos(e).sx, evPos(e).sy);
+  } else if (S.mode === 'cut') {
+    const h = hitTrace(evPos(e).sx, evPos(e).sy); if (!h) { setHint('Klik precies op een stuk van het tracé (het wordt rood als je erover gaat).'); return; }
+    cutSegment(h.ti, h.i);
+  } else if (S.mode === 'delpt') {
+    const h = hitVertex(evPos(e).sx, evPos(e).sy); if (!h) { setHint('Klik precies op een punt van het tracé.'); return; }
+    deleteVertex(h.ti, h.vi); setHint('Punt gewist. Klik op een volgend punt, of kies een andere knop.');
+  } else if (S.mode === 'addpt') {
+    const h = hitTrace(evPos(e).sx, evPos(e).sy); if (!h) { setHint('Klik precies op de lijn van het tracé.'); return; }
+    insertVertexAt(evPos(e)); setHint('Punt toegevoegd. Versleep het met Aanpassen.');
   }
+}
+// Een stuk (tussen 2 punten) wegknippen: gesloten tracé wordt open, open tracé wordt in 2 gesplitst
+function cutSegment(ti, i) {
+  const p = P(); const t = p.traces[ti]; const n = t.pts.length;
+  const vtOf = (idxs) => { const v = {}; idxs.forEach((oi, ni) => { if (t.vt[oi] != null) v[ni] = t.vt[oi]; }); return v; };
+  if (t.closed) {
+    const idx = []; for (let k = 1; k <= n; k++) idx.push((i + k) % n);
+    t.pts = idx.map(k => t.pts[k]); t.vt = vtOf(idx); delete t.vt[0]; delete t.vt[n - 1]; t.closed = false; t.start = 'Vrij uiteinde'; t.end = 'Vrij uiteinde';
+    setHint('Stuk weggeknipt: het tracé is nu open, met 2 vrije uiteinden. Kies rechts of de uiteinden tegen een muur komen.');
+  } else {
+    const A = [], B = []; for (let k = 0; k <= i; k++) A.push(k); for (let k = i + 1; k < n; k++) B.push(k);
+    const parts = [];
+    if (A.length >= 2) parts.push({ pts: A.map(k => t.pts[k]), vt: vtOf(A), start: t.start, end: 'Vrij uiteinde' });
+    if (B.length >= 2) parts.push({ pts: B.map(k => t.pts[k]), vt: vtOf(B), start: 'Vrij uiteinde', end: t.end });
+    p.traces.splice(ti, 1);
+    parts.forEach((q, k) => { const nt = Object.assign({}, t, q, { id: Date.now() + Math.random() + k, color: k ? COLORS[(p.traces.length + 1) % COLORS.length] : t.color }); delete nt.vt[nt.pts.length - 1]; delete nt.vt[0]; p.traces.splice(ti + k, 0, nt); });
+    setHint(parts.length === 2 ? 'Stuk weggeknipt: het tracé is in 2 tracés gesplitst. De nieuwe uiteinden staan op vrij.' : parts.length ? 'Stuk weggeknipt.' : 'Het laatste stuk is weggeknipt: tracé gewist.');
+  }
+  S.sel = -1; save(); refreshSide(); draw();
 }
 function pickSeg(x, y) {
   const r = 8 / S.view.z; let best = null;
@@ -1621,7 +1656,7 @@ window.addEventListener('keydown', e => {
   else if (k === 'delete' && S.mode === 'edit' && S.sel >= 0) { removeTrace(S.sel); }
   else if (k === 'f') fit();
   else if (k === 'h') setMode('pan'); else if (k === 'k') setMode('cal'); else if (k === 'm') setMode('measure');
-  else if (k === 'a') setMode('auto'); else if (k === 'p') setMode('gate'); else if (k === 't') setMode('trace'); else if (k === 'v') setMode('follow'); else if (k === 'b') setMode('edit');
+  else if (k === 'a') setMode('auto'); else if (k === 'p') setMode('gate'); else if (k === 't') setMode('trace'); else if (k === 'v') setMode('follow'); else if (k === 'b') setMode('edit'); else if (k === 'x') setMode('cut');
 });
 window.addEventListener('keyup', e => { if (e.code === 'Space') spaceDown = false; });
 
@@ -1642,7 +1677,10 @@ function modeHint() {
     case 'gate': return 'Optie, niet standaard. Klik op het tracé waar de poort komt, bv. bij de daktoegang of de ladder. Klik op een bestaande poort om ze weg te halen.';
     case 'auto': return (noScale ? 'Let op: nog geen schaal, stel eerst de schaal in. ' : '') + 'Klik op een vrije plek op het dak. De app zoekt de rand rondom. Shift+klik = nog een dakvlak erbij. Rechtsklik op een lijn = die lijnsoort negeren (raster, balken).';
     case 'follow': return (noScale ? 'Let op: nog geen schaal. ' : '') + 'Klik op een lijn (bv. de dakrand of een getekend hekwerk). De app volgt die lijn zolang ze niet splitst.';
-    case 'edit': return 'Klik een tracé om het te kiezen. Sleep een punt om het te verplaatsen. Dubbelklik op een lijn = punt toevoegen. Rechtsklik op een punt = punt wissen. Delete = tracé wissen.';
+    case 'edit': return 'Sleep een punt om het te verplaatsen. Een stuk weg? Kies ✂ Stuk wegknippen. Een punt weg of erbij? Kies Punt wissen of Punt toevoegen. Een heel tracé weg: knop Wissen rechts bij het tracé.';
+    case 'cut': return '✂ Klik op het stuk dat weg moet (het kleurt rood). Een gesloten tracé wordt open, een open tracé wordt in 2 gesplitst.';
+    case 'delpt': return 'Klik op het punt dat weg moet (rode cirkel).';
+    case 'addpt': return 'Klik op de lijn waar een punt bij moet. Versleep het daarna met Aanpassen.';
   }
   return '';
 }
@@ -1730,7 +1768,7 @@ function updateSteps() {
   if (S.W) now = 2;
   if (S.W && scaleXY()) now = 3;
   if (S.W && scaleXY() && P().traces.length) now = 4;
-  if (now === 4 && (S.mode === 'edit' || S.mode === 'gate' || S.sel >= 0)) now = 5;
+  if (now === 4 && (['edit', 'gate', 'cut', 'delpt', 'addpt'].includes(S.mode) || S.sel >= 0)) now = 5;
   li.forEach(l => { const s = Number(l.dataset.s); l.classList.toggle('now', s === now); l.classList.toggle('done', s < now); });
 }
 const TOUR = [
@@ -1742,7 +1780,7 @@ const TOUR = [
     svg: '<svg width="460" height="150" viewBox="0 0 460 150"><path d="M80 90h300M80 80v20M380 80v20" stroke="#111" stroke-width="2"/><rect x="200" y="58" width="60" height="22" fill="rgba(31,111,235,.15)" stroke="#1f6feb" stroke-width="2"/><text x="230" y="74" font-size="15" text-anchor="middle">2200</text><path d="M262 82l14 34 5-13 13 5z" fill="#111"/><text x="230" y="135" font-size="12" text-anchor="middle" fill="#16a34a" font-weight="bold">Schaal: 1:50</text></svg>' },
   { h: 'Stap 3: automatisch tracé', p: ['Bij een pdf met schaal zoekt de app het dak zelf en legt ze het hekwerk op de buitenkant van de dakrand. Klopt het niet, klik dan op de gele knop <b>Automatisch tracé</b> en daarna op een vrije plek midden op het dak.', 'Staat er een schacht, koepel, dakluik of airco tegen de rand of binnen 1,234 m (de voeten), dan vraagt de app per obstakel: <b>stoppen</b> (laatste staander op 0,3 m, met een dop) of <b>eromheen</b> (bv. bij een opening naar beneden of een dakluik).', 'Is het dak in vakken getekend? Houd <b>Shift</b> ingedrukt en klik op elk vak. Lukt het niet, klik dan met <b>Zelf klikken</b> de hoeken een voor een aan.'],
     svg: '<svg width="460" height="150" viewBox="0 0 460 150"><rect x="60" y="20" width="340" height="110" fill="#e8f5e9" stroke="#111" stroke-width="2"/><rect x="200" y="100" width="40" height="30" fill="#fff" stroke="#111" stroke-width="2"/><text x="220" y="119" font-size="9" text-anchor="middle">schacht</text><path d="M200 130H60V20h340v110H240" fill="none" stroke="#e0611a" stroke-width="5"/><circle cx="200" cy="130" r="5" fill="#111"/><circle cx="240" cy="130" r="5" fill="#111"/><path d="M230 60l14 34 5-13 13 5z" fill="#111"/></svg>' },
-  { h: 'Stap 4: nakijken en aanpassen', p: ['Kijk of de oranje lijn langs de echte dakrand loopt.', 'Staat een punt verkeerd? Kies <b>Aanpassen</b> en versleep het punt. Rechtsklik op een punt = punt wissen. Dubbelklik op de lijn = punt erbij.', '<b>Optie:</b> een poort wordt niet standaard voorzien. Enkel als de klant er een wil, kies je <b>Poort (optie)</b> en klik je op de lijn waar ze komt.'],
+  { h: 'Stap 4: nakijken en aanpassen', p: ['Kijk of de oranje lijn langs de echte dakrand loopt.', 'Staat een punt verkeerd? Kies <b>Aanpassen</b> en versleep het punt.', 'Moet er een stuk weg (bv. langs een muur die hoog genoeg is)? Kies <b>✂ Stuk wegknippen</b> en klik op dat stuk: het kleurt rood en verdwijnt. Met <b>Punt wissen</b> en <b>Punt toevoegen</b> pas je losse punten aan.', '<b>Optie:</b> een poort wordt niet standaard voorzien. Enkel als de klant er een wil, kies je <b>Poort (optie)</b> en klik je op de lijn waar ze komt.'],
     svg: '<svg width="460" height="150" viewBox="0 0 460 150"><path d="M60 120V30h250" fill="none" stroke="#e0611a" stroke-width="5"/><path d="M310 30l60 30" fill="none" stroke="#e0611a" stroke-width="5" stroke-dasharray="8 6"/><circle cx="370" cy="60" r="7" fill="#fff" stroke="#e0611a" stroke-width="3"/><path d="M372 62l14 34 5-13 13 5z" fill="#111"/><rect x="120" y="8" width="22" height="16" fill="#0891b2"/><text x="131" y="20" font-size="11" fill="#fff" text-anchor="middle" font-weight="bold">P</text><text x="131" y="48" font-size="11" text-anchor="middle" fill="#0891b2">poort</text></svg>' },
   { h: 'Stap 5: uiteinden en stuklijst', p: ['Rechts zie je per tracé de lengtes. Kies het <b>begin</b> en het <b>einde</b>: tegen een schacht of obstakel "muur zonder eindstuk" (staander op 0,3 m, dop), vrij uiteinde, muur (opgaande muur van minstens 1,10 m) of, als optie, een poortje.', 'Klik op <b>Stuklijst</b>. Kies het systeem (bv. vrijstaand recht), plint en hoeken. De app rekent staanders, contragewichten, buizen, hoeken, doppen en schroeven uit volgens de regels van de fabrikant. Download als Excel of pdf.', 'Met <b>Plan exporteren</b> krijg je het plan met het hekwerk erop, plus de stuklijst, in één pdf.'],
     svg: '<svg width="460" height="150" viewBox="0 0 460 150"><rect x="30" y="30" width="170" height="26" fill="#fff" stroke="#94a3b8"/><text x="40" y="48" font-size="12">Einde: Vrij uiteinde ▾</text><rect x="30" y="70" width="170" height="30" rx="5" fill="#fff" stroke="#111"/><text x="115" y="90" font-size="12" text-anchor="middle">Stuklijst</text><path d="M210 85h50" stroke="#16a34a" stroke-width="3"/><rect x="270" y="30" width="160" height="90" fill="#fff" stroke="#16a34a"/><text x="280" y="50" font-size="11" fill="#16a34a">73x staander, 150x blok ...</text><path d="M270 60h160M270 80h160M270 100h160M320 60v60" stroke="#cbd5e1"/></svg>' },
@@ -2551,7 +2589,7 @@ function offerRestore() {
   let data = S.restore || null;
   if (!data || !(Object.values(data.pages || {}).some(p => (p.traces || []).length || (p.cals || []).length) || (data.manual || []).length)) return;
   const b = $('banner'); b.style.display = 'block';
-  b.innerHTML = `Er is een eerdere opmeting van dit plan bewaard in deze browser (${new Date(data.saved).toLocaleString('nl-BE')}). <button class="prim" id="rsY">Herstellen</button> <button id="rsN">Nieuw beginnen</button>`;
+  b.innerHTML = `Je hebt dit plan al eens opgemeten (${new Date(data.saved).toLocaleString('nl-BE')}). Wil je die opmeting terug in plaats van het nieuwe voorstel? <button class="prim" id="rsY">Herstellen</button> <button id="rsN">Nee, nieuw voorstel houden</button>`;
   $('rsY').onclick = () => { loadProject(data); b.style.display = 'none'; };
   $('rsN').onclick = () => { b.style.display = 'none'; };
 }
@@ -2584,7 +2622,7 @@ function help() {
   <ul><li>Online: <a href="https://cloudconvert.com/dwg-to-pdf" target="_blank" rel="noopener">CloudConvert DWG naar PDF</a>. Let op: het plan wordt dan naar een externe dienst gestuurd; doe dat niet bij vertrouwelijke plannen.</li>
   <li>Op je pc, gratis van Autodesk: <a href="https://www.autodesk.com/eu/products/dwg/viewers" target="_blank" rel="noopener">DWG TrueView</a> (Windows), afdrukken naar pdf. Kies afdrukken op schaal (bv. 1:100), dan kan je hier de schaal kiezen.</li>
   <li>Of vraag de architect om een pdf. Een pdf rechtstreeks uit het tekenprogramma is het beste: dan werkt snappen.</li></ul>
-  <p class="mute">Alles gebeurt in je eigen browser. Het plan wordt nergens naartoe gestuurd. EVO Dakplan Meter v1.8.4, gebouwd met PDF.js (Apache 2.0), tesseract.js (Apache 2.0), pdf-lib (MIT) en msgreader (Apache 2.0).</p>
+  <p class="mute">Alles gebeurt in je eigen browser. Het plan wordt nergens naartoe gestuurd. EVO Dakplan Meter v1.8.5, gebouwd met PDF.js (Apache 2.0), tesseract.js (Apache 2.0), pdf-lib (MIT) en msgreader (Apache 2.0).</p>
   <button class="prim" onclick="closeModal()">Sluiten</button>`);
 }
 
