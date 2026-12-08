@@ -775,7 +775,9 @@ function findBuildings(opts) {
       if (n > hmax) hmax = n; }
     return { F: F * c * c, hole: hmax * c * c };
   };
-  return { blobs: out, fillInfo, blobMask };
+  // vak op een punt: 0 = lijn, anders het nummer van het vak (met grootte)
+  const labelAt = (x, y) => { const i = toG(x), j = toG(y); if (i < 0 || j < 0 || i >= gw || j >= gh) return null; const k = lab[j * gw + i]; if (!k) return { k: 0 }; const C = comps[k]; return { k, a: C.cnt * c * c, bg: C.bg, bw: C.bw, bh: C.bh }; };
+  return { blobs: out, fillInfo, blobMask, labelAt };
 }
 // Een getekende lijn in een felle kleur op een foto of screenshot zoeken (bv. de gele meetlijn van Google Earth).
 // Geeft { pts (beeldcoördinaten), closed, hue, n } of null.
@@ -1786,6 +1788,7 @@ function roofParts() {
   S.__parts = parts.map(q => Math.round(q.a * m2)) + ' / ' + Math.round(tot);
   return parts;
 }
+
 function checkRoofParts() {
   if ($('modal').style.display === 'flex') { setTimeout(checkRoofParts, 500); return; }
   const parts = roofParts(); if (parts.length < 2 || parts.length > 6) return;
