@@ -1987,12 +1987,12 @@ function autoFindRoof(silent) {
   let fillPick = null;
   S.__fill = [];
   S.styles.forEach((st, si) => {
-    if (st.kind !== 'f' || sat(st.color) < 40 || st.length * sc.sx < 20) return;
+    if (st.kind !== 'f' || sat(st.color) < 20 || st.length * sc.sx < 20) return;
     const fbf = findBuildings({ chain: S.chain, W: S.W, H: S.H, cell, segs: S.segs, sty: S.sty, minLen: 0, minA: 1.5 * u * u, useStyle: (i) => S.sty[i] === si });
     for (const fb2 of fbf.blobs) { const q = fb2.bbox, B = b.bbox; const m = 0.05 * Math.max(B[2] - B[0], B[3] - B[1]);
       const inside = q[0] >= B[0] - m && q[1] >= B[1] - m && q[2] <= B[2] + m && q[3] <= B[3] + m;
       S.__fill.push({ c: st.color, a: Math.round(fb2.area * m2), inside });
-      if (inside && fb2.area >= 0.4 * b.area && fb2.area < 0.98 * b.area && (!fillPick || fb2.area > fillPick.blob.area)) fillPick = { fb: fbf, blob: fb2 }; }
+      if (inside && fb2.area * m2 >= 50 && fb2.area >= (window.__fmin || 0.1) * b.area && fb2.area < 0.98 * b.area && (!fillPick || fb2.area > fillPick.blob.area)) fillPick = { fb: fbf, blob: fb2 }; }
   });
   if (fillPick) {
     S.auto = { seeds: [], ids: [], pre: Object.assign(fillPick.fb.blobMask(fillPick.blob.id, 0, 0), { cell, open: Math.max(2, Math.round((window.__open || 0.6) / sc.sx / cell)) }) }; runAuto(null, 'blob');
