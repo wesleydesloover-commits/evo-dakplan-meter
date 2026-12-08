@@ -401,12 +401,21 @@ function unitChoice(ratio, title) {
 function scaleFromDim(V, L, title) { return unitChoice(V / L, title || []); }
 function autoScale(items, segs, near, ok) {
   const title = titleScales(items);
-  const res = [];
+  const res = [], weak = [];
   for (const it of items) {
     if (!/^\s*±?\s*\d{2,6}([.,]\d{1,3})?\s*$/.test(it.str)) continue;
     if (parseFloat(it.str.replace(/[±\s]/g, '').replace(',', '.')) < 50) continue;
-    const d = findDimSpan(it, segs, near, ok); if (!d || d.stops < 2) continue;
+    const d = findDimSpan(it, segs, near, ok); if (!d) continue;
+    if (d.stops < 2) { weak.push({ ...d, ratio: d.V / d.L, str: it.str }); continue; }
     res.push({ ...d, ratio: d.V / d.L, str: it.str });
+  }
+  // geen echte maatlijnen (met streepjes aan de uiteinden)? Dan getallen die naast een lijn van die lengte staan
+  // (bv. "2683" langs een dakrand). Enkel als minstens 3 zulke getallen dezelfde schaal geven.
+  if (res.length < 2 && weak.length >= 3) {
+    weak.sort((a, b) => a.ratio - b.ratio); let bw = null;
+    for (let i = 0; i < weak.length; i++) { const g = weak.filter(r => Math.abs(r.ratio - weak[i].ratio) / weak[i].ratio < 0.02); if (!bw || g.length > bw.length) bw = g; }
+    if (bw && bw.length >= 3) { const ratio = bw.map(r => r.ratio).sort((a, b) => a - b)[Math.floor(bw.length / 2)]; const uc = unitChoice(ratio, []);
+      if (uc && uc.dev < 0.02) return { title, n: bw.length, total: weak.length, weak: true, used: bw.map(r => ({ a: r.a, b: r.b, str: r.str })), ratio, unit: uc.unit, S: uc.S, N: uc.N, inTitle: title.includes(uc.S), snapped: true, mpp: uc.S * PT }; }
   }
   // groeperen op verhouding (1 %)
   res.sort((a, b) => a.ratio - b.ratio);
@@ -415,10 +424,22 @@ function autoScale(items, segs, near, ok) {
     const g = res.filter(r => Math.abs(r.ratio - res[i].ratio) / res[i].ratio < 0.01);
     if (!best || g.length > best.length) best = g;
   }
-  if (!best || !best.length) return { title, n: 0, found: res };
-  const ratio = best.map(r => r.ratio).sort((a, b) => a - b)[Math.floor(best.length / 2)];
+  // klopt de schaal uit het titelblok met geen enkele maat op het plan? (bv. A1-plan verkleind op A3 afgedrukt)
+  const conflict = () => { if (title.length !== 1 || res.length < 5) return false; const tr = title[0] * PT;
+    return !res.some(r => UNITS.some(([u, f]) => Math.abs(r.ratio * f - tr) / tr < 0.05)); };
+  if (!best || !best.length) return { title, n: 0, found: res, weakFound: weak.map(r => [r.str, +r.L.toFixed(1), +r.ratio.toFixed(3), r.stops]) };
+  let ratio = best.map(r => r.ratio).sort((a, b) => a - b)[Math.floor(best.length / 2)];
   const uc = unitChoice(ratio, title);
-  if (!uc) return { title, n: 0, found: res };
+  if (!uc) {
+    // geen standaardschaal: plan op een ander formaat afgedrukt (bv. A1-plan op A3). Minstens 3 maten die overeenkomen: die verhouding gebruiken.
+    let b2 = null; for (let i = 0; i < res.length; i++) { const g = res.filter(r => Math.abs(r.ratio - res[i].ratio) / res[i].ratio < 0.02); if (!b2 || g.length > b2.length) b2 = g; }
+    if (b2.length < 3 || b2.length < 0.3 * res.length) return { title, n: 0, found: res, titleConflict: conflict() };
+    best = b2; ratio = b2.map(r => r.ratio).sort((a, b) => a - b)[Math.floor(b2.length / 2)];
+    const ref = title[0] || 100; let pick = null;
+    for (const [unit, f] of UNITS) { const N = ratio * f / PT; if (N < 20 || N > 2000) continue; const sc = Math.abs(Math.log(N / ref)); if (!pick || sc < pick.sc) pick = { unit, f, N, sc }; }
+    if (!pick) return { title, n: 0, found: res, titleConflict: conflict() };
+    return { title, n: best.length, total: res.length, used: best.map(r => ({ a: r.a, b: r.b, str: r.str })), ratio, unit: pick.unit, S: Math.round(pick.N), N: pick.N, inTitle: false, nonStd: true, snapped: false, mpp: ratio * pick.f };
+  }
   const snapped = uc.dev < 0.01 && (uc.inTitle || best.length >= 3);
   return { title, n: best.length, total: res.length, used: best.map(r => ({ a: r.a, b: r.b, str: r.str })), ratio, unit: uc.unit, S: uc.S, N: uc.N, inTitle: uc.inTitle, snapped, mpp: snapped ? uc.S * PT : ratio * uc.f };
 }
@@ -442,6 +463,7 @@ function autoTraceRegion(opts) {
       const L = Math.hypot(x2 - x1, y2 - y1); if (L < (opts.minLen || 0) && !(opts.chain && opts.chain[k] >= opts.minLen)) continue; const st = Math.max(1, Math.ceil(L / (c * 0.5)));
       for (let q = 0; q <= st; q++) { const i = toG(x1 + (x2 - x1) * q / st), j = toG(y1 + (y2 - y1) * q / st); if (i >= 0 && j >= 0 && i < gw && j < gh) wall[id(i, j)] = 1; }
     }
+   if (opts.chain && opts.chain.merged) wallRuns(opts, wall, gw, gh, c);
   }
   if (opts.img) {
     const cv = document.createElement('canvas'); cv.width = gw - 2; cv.height = gh - 2;
@@ -477,9 +499,14 @@ function autoTraceRegion(opts) {
   if (opts.pre) {
     // heel het gebouw in één keer: gaten vullen, dunne uitsteeksels (maatlijnen, aslijnen) wegnemen, grootste deel houden
     const fill = (m) => { const o = flood(m, (() => { const b = []; for (let i = 0; i < gw; i++) b.push(id(i, 0), id(i, gh - 1)); for (let j = 0; j < gh; j++) b.push(id(0, j), id(gw - 1, j)); return b; })()).reg; const f = new Uint8Array(N); for (let p = 0; p < N; p++) f[p] = o[p] ? 0 : 1; return f; };
-    let m = fill(opts.pre.mask); const R = opts.pre.open || 3;
+    const clearBorder = (a) => { for (let i = 0; i < gw; i++) { a[i] = 0; a[(gh - 1) * gw + i] = 0; } for (let j = 0; j < gh; j++) { a[j * gw] = 0; a[j * gw + gw - 1] = 0; } };
+    let m = opts.pre.mask;
+    if (opts.pre.close) { // losse vakken over de lijn ertussen aan elkaar sluiten
+      const d1 = dilate(m, opts.pre.close, true); const iv = new Uint8Array(N); for (let p = 0; p < N; p++) iv[p] = d1[p] ? 0 : 1;
+      const e1 = dilate(iv, opts.pre.close, true); m = new Uint8Array(N); for (let p = 0; p < N; p++) m[p] = e1[p] ? 0 : 1; clearBorder(m); }
+    m = fill(m); const R = opts.pre.open || 3;
     const inv = new Uint8Array(N); for (let p = 0; p < N; p++) inv[p] = m[p] ? 0 : 1;
-    const er = dilate(inv, R, true); const m2 = new Uint8Array(N); for (let p = 0; p < N; p++) m2[p] = er[p] ? 0 : 1; m = dilate(m2, R, true);
+    const er = dilate(inv, R, true); const m2 = new Uint8Array(N); for (let p = 0; p < N; p++) m2[p] = er[p] ? 0 : 1; clearBorder(m2); m = dilate(m2, R, true);
     const lab2 = new Int32Array(N); const st2 = new Int32Array(N); let best = 0, bestN = 0, nl = 0;
     for (let p0 = 0; p0 < N; p0++) { if (!m[p0] || lab2[p0]) continue; nl++; let t = 0, n = 0; lab2[p0] = nl; st2[t++] = p0;
       while (t) { const p = st2[--t]; n++; for (const q of [p - 1, p + 1, p - gw, p + gw]) if (q >= 0 && q < N && m[q] && !lab2[q]) { lab2[q] = nl; st2[t++] = q; } }
@@ -623,6 +650,7 @@ function footprintTest(opts) {
     const st = Math.max(1, Math.ceil(L / (c * 0.5)));
     for (let q = 0; q <= st; q++) { const i = toG(x1 + (x2 - x1) * q / st), j = toG(y1 + (y2 - y1) * q / st); if (i >= 0 && j >= 0 && i < gw && j < gh) wall[j * gw + i] = 1; }
   }
+  if (opts.chain && opts.chain.merged) wallRuns(opts, wall, gw, gh, c);
   const out = new Uint8Array(N); const stk = new Int32Array(N); let top = 0;
   const push = (p) => { if (!wall[p] && !out[p]) { out[p] = 1; stk[top++] = p; } };
   for (let i = 0; i < gw; i++) { push(i); push((gh - 1) * gw + i); } for (let j = 0; j < gh; j++) { push(j * gw); push(j * gw + gw - 1); }
@@ -663,6 +691,7 @@ function findRegions(opts, seeds) {
     const st = Math.max(1, Math.ceil(L / (c * 0.5)));
     for (let q = 0; q <= st; q++) { const i = toG(x1 + (x2 - x1) * q / st), j = toG(y1 + (y2 - y1) * q / st); if (i >= 0 && j >= 0 && i < gw && j < gh) wall[j * gw + i] = 1; }
   }
+  if (opts.chain && opts.chain.merged) wallRuns(opts, wall, gw, gh, c);
   { const b = new Uint8Array(N); for (let j = 1; j < gh - 1; j++) for (let i = 1; i < gw - 1; i++) { const p = j * gw + i; if (wall[p] || wall[p - 1] || wall[p + 1] || wall[p - gw] || wall[p + gw]) b[p] = 1; } wall = b; }
   const lab = new Int32Array(N); const stk = new Int32Array(N); const out = [];
   seeds.forEach((sd, si) => {
@@ -690,6 +719,7 @@ function findBuildings(opts) {
     const st = Math.max(1, Math.ceil(L / (c * 0.5)));
     for (let q = 0; q <= st; q++) { const i = toG(x1 + (x2 - x1) * q / st), j = toG(y1 + (y2 - y1) * q / st); if (i >= 0 && j >= 0 && i < gw && j < gh) wall[j * gw + i] = 1; }
   }
+  if (opts.chain && opts.chain.merged) wallRuns(opts, wall, gw, gh, c);
   for (let r = 0; r < (opts.close || 1); r++) { const b = new Uint8Array(N); for (let j = 1; j < gh - 1; j++) for (let i = 1; i < gw - 1; i++) { const p = j * gw + i; if (wall[p] || wall[p - 1] || wall[p + 1] || wall[p - gw] || wall[p + gw]) b[p] = 1; } wall = b; }
   const lab = new Int32Array(N); const stk = new Int32Array(N); const comps = [null];
   for (let p0 = 0; p0 < N; p0++) {
@@ -717,8 +747,8 @@ function findBuildings(opts) {
   }
   // het hele gebouw als raster: alles van het gebouw (vakken en lijnen); reg = de vrije vakken vanaf minA (kleinere vakken = obstakels)
   // ob = kleine, gedrongen vakken (koepel, schacht): obstakels. Smalle stroken tussen 2 lijnen tellen niet.
-  const blobMask = (bid, minA, minThin) => { const m = new Uint8Array(N), ob = new Uint8Array(N);
-    for (let p = 0; p < N; p++) if (blob[p] === bid) { m[p] = 1; const k = lab[p]; if (k) { const C = comps[k]; if (C.cnt * c * c < (minA || 0) && Math.min(C.bw, C.bh) >= (minThin || 0)) ob[p] = 1; } }
+  const blobMask = (bid, minA, minThin, ks) => { const m = new Uint8Array(N), ob = new Uint8Array(N);
+    for (let p = 0; p < N; p++) if (blob[p] === bid && (!ks || ks.has(lab[p]))) { m[p] = 1; const k = lab[p]; if (k) { const C = comps[k]; if (C.cnt * c * c < (minA || 0) && Math.min(C.bw, C.bh) >= (minThin || 0)) ob[p] = 1; } }
     return { mask: m, ob }; };
   // vak beoordelen: oppervlak met gaten gevuld (F) en grootste gat (een ring rond het dak heeft één groot gat)
   const fillInfo = (k) => {
@@ -742,12 +772,12 @@ function detectDrawnLine(img, maxDim) {
   const cv = document.createElement('canvas'); cv.width = w; cv.height = h; const cx = cv.getContext('2d'); cx.drawImage(img, 0, 0, w, h);
   const d = cx.getImageData(0, 0, w, h).data; const bin = new Int8Array(N).fill(-1);
   for (let p = 0; p < N; p++) { const r = d[4 * p] / 255, g = d[4 * p + 1] / 255, b = d[4 * p + 2] / 255; const mx = Math.max(r, g, b), mn = Math.min(r, g, b); const sat = mx ? (mx - mn) / mx : 0;
-    if (sat < 0.6 || mx < 0.55) continue; let hue; const c = mx - mn; if (mx === r) hue = ((g - b) / c + 6) % 6; else if (mx === g) hue = (b - r) / c + 2; else hue = (r - g) / c + 4; bin[p] = Math.floor(hue * 2) % 12; }
+    if (sat < 0.35 || mx < 0.55) continue; let hue; const c = mx - mn; if (mx === r) hue = ((g - b) / c + 6) % 6; else if (mx === g) hue = (b - r) / c + 2; else hue = (r - g) / c + 4; bin[p] = Math.floor(hue * 2) % 12; }
   const diag = Math.hypot(w, h); let best = null; const stk = new Int32Array(N);
   for (let hb = 0; hb < 12; hb++) {
     let m = new Uint8Array(N); let any = 0; for (let p = 0; p < N; p++) if (bin[p] === hb) { m[p] = 1; any++; } if (any < 30) continue;
     // kleine onderbrekingen (hoekmarkeringen) dichten
-    for (let k = 0; k < 3; k++) { const b2 = new Uint8Array(N); for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const p = y * w + x; if (m[p] || m[p - 1] || m[p + 1] || m[p - w] || m[p + w]) b2[p] = 1; } m = b2; }
+    for (let k = 0; k < (window.__dl || 3); k++) { const b2 = new Uint8Array(N); for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const p = y * w + x; if (m[p] || m[p - 1] || m[p + 1] || m[p - w] || m[p + w]) b2[p] = 1; } m = b2; }
     const lab = new Int32Array(N); let id = 0;
     for (let p0 = 0; p0 < N; p0++) { if (!m[p0] || lab[p0]) continue; id++; let top = 0, cnt = 0, x0 = 1e9, x1 = -1, y0 = 1e9, y1 = -1; lab[p0] = id; stk[top++] = p0;
       while (top) { const p = stk[--top]; cnt++; const x = p % w, y = (p - x) / w; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
@@ -806,39 +836,53 @@ function dpOpen(pts, eps) {
 }
 // Lijnen die in korte stukjes getekend zijn (bv. Tekla): rechte stukken die aan elkaar sluiten in dezelfde richting
 // tellen samen. Geeft per lijnstuk de lengte van de hele rechte lijn waar het in ligt.
-function chainLengths(segs) {
-  const n = segs.length / 4; const par = new Int32Array(n); for (let i = 0; i < n; i++) par[i] = i;
-  const find = (a) => { while (par[a] !== a) { par[a] = par[par[a]]; a = par[a]; } return a; };
-  const ang = new Int16Array(n); const map = new Map();
+function chainLengths(segs, gapTol) {
+  // per rechte lijn (richting + ligging) de stukken op volgorde; stukken die aansluiten of met een kleine opening
+  // (streep-punt getekend als losse stukjes) na elkaar liggen, vormen één lijn
+  const n = segs.length / 4; const tol = gapTol === undefined ? 0.5 : gapTol; const groups = new Map();
   for (let i = 0; i < n; i++) {
     const x1 = segs[4 * i], y1 = segs[4 * i + 1], x2 = segs[4 * i + 2], y2 = segs[4 * i + 3];
-    let a = Math.round(Math.atan2(y2 - y1, x2 - x1) * 180 / Math.PI); a = ((a % 180) + 180) % 180; ang[i] = a;
-    for (const [x, y] of [[x1, y1], [x2, y2]]) {
-      const k = Math.round(x * 2) + ',' + Math.round(y * 2) + ',' + a; const j = map.get(k);
-      if (j === undefined) map.set(k, i); else { const ra = find(i), rb = find(j); if (ra !== rb) par[ra] = rb; }
+    let a = Math.round(Math.atan2(y2 - y1, x2 - x1) * 180 / Math.PI); a = ((a % 180) + 180) % 180;
+    const t = a * Math.PI / 180, ux = Math.cos(t), uy = Math.sin(t);
+    const off = Math.round(-x1 * uy + y1 * ux); const p1 = x1 * ux + y1 * uy, p2 = x2 * ux + y2 * uy;
+    const k = a + ',' + off; let g = groups.get(k); if (!g) { g = []; groups.set(k, g); }
+    g.push({ i, lo: Math.min(p1, p2), hi: Math.max(p1, p2), ux, uy, off: -x1 * uy + y1 * ux });
+  }
+  const out = new Float32Array(n); const mg = []; const mi = [];
+  const runs = (arr, t) => { const res = []; let run = [arr[0]], hi = arr[0].hi;
+    for (let q = 1; q < arr.length; q++) { const r = arr[q]; if (r.lo <= hi + t) { run.push(r); if (r.hi > hi) hi = r.hi; } else { res.push({ run, lo: run[0].lo, hi }); run = [r]; hi = r.hi; } }
+    res.push({ run, lo: run[0].lo, hi }); return res; };
+  const emit = (R) => { const L = R.hi - R.lo; for (const r of R.run) out[r.i] = Math.max(out[r.i], L, r.hi - r.lo);
+    if (R.run.length > 1) { const r0 = R.run[0]; const o = r0.off; mg.push(R.lo * r0.ux - o * r0.uy, R.lo * r0.uy + o * r0.ux, R.hi * r0.ux - o * r0.uy, R.hi * r0.uy + o * r0.ux); mi.push(r0.i); } };
+  for (const g of groups.values()) {
+    g.sort((a, b) => a.lo - b.lo);
+    for (const R of runs(g, tol)) {
+      // enkel over openingen springen als de lijn ook een echt doorlopend stuk heeft (dakrand met een onderbreking);
+      // een lijn die enkel uit streepjes bestaat (aslijn) blijft streepjes
+      const solid = runs(R.run, 0.5); const longSolid = solid.reduce((t, q) => t + (q.hi - q.lo >= 25 ? q.hi - q.lo : 0), 0);
+      if (solid.length === 1 || longSolid >= 0.5 * (R.hi - R.lo)) emit(R); else solid.forEach(emit);
     }
   }
-  // per groep de spanwijdte langs de richting
-  const lo = new Map(), hi = new Map();
-  for (let i = 0; i < n; i++) { const r = find(i); const t = ang[i] * Math.PI / 180, ux = Math.cos(t), uy = Math.sin(t);
-    for (const q of [0, 2]) { const p = segs[4 * i + q] * ux + segs[4 * i + q + 1] * uy; if (!lo.has(r) || p < lo.get(r)) lo.set(r, p); if (!hi.has(r) || p > hi.get(r)) hi.set(r, p); } }
-  const out = new Float32Array(n); const cnt = new Map(); for (let i = 0; i < n; i++) { const r = find(i); out[i] = hi.get(r) - lo.get(r); cnt.set(r, (cnt.get(r) || 0) + 1); }
-  // samengevoegde lijnen (enkel groepen van meer dan 1 stuk), om de randen op recht te trekken
-  const mg = []; const done = new Set();
-  for (let i = 0; i < n; i++) { const r = find(i); if (done.has(r) || cnt.get(r) < 2) continue; done.add(r);
-    const t = ang[i] * Math.PI / 180, ux = Math.cos(t), uy = Math.sin(t); const x = segs[4 * i], y = segs[4 * i + 1]; const p0 = x * ux + y * uy;
-    const a = lo.get(r) - p0, b = hi.get(r) - p0; mg.push(x + ux * a, y + uy * a, x + ux * b, y + uy * b); }
-  out.merged = new Float32Array(mg);
+  out.merged = new Float32Array(mg); out.mergedIdx = Int32Array.from(mi);
   return out;
 }
 // Kader en titelblok van het blad: lange lijnen vlak bij de rand van het blad zijn geen dakrand.
 function frameLines(segs, chain, W, H) {
-  const n = segs.length / 4; const out = new Uint8Array(n); const mx = W * 0.1, my = H * 0.1;
+  const n = segs.length / 4; const out = new Uint8Array(n); const mx = W * 0.04, my = H * 0.04;
   for (let i = 0; i < n; i++) { const x1 = segs[4 * i], y1 = segs[4 * i + 1], x2 = segs[4 * i + 2], y2 = segs[4 * i + 3]; const L = chain ? chain[i] : Math.hypot(x2 - x1, y2 - y1);
-    const hor = Math.abs(y2 - y1) < Math.abs(x2 - x1);
-    if (hor && L >= W * 0.5 && (Math.max(y1, y2) < my || Math.min(y1, y2) > H - my)) out[i] = 1;
-    if (!hor && L >= H * 0.5 && (Math.max(x1, x2) < mx || Math.min(x1, x2) > W - mx)) out[i] = 1; }
+    const dx = Math.abs(x2 - x1), dy = Math.abs(y2 - y1); if (Math.min(dx, dy) > 0.02 * Math.max(dx, dy)) continue; // kader is altijd recht
+    const hor = dy < dx;
+    if (hor && L >= W * 0.6 && (Math.max(y1, y2) < my || Math.min(y1, y2) > H - my)) out[i] = 1;
+    if (!hor && L >= H * 0.6 && (Math.max(x1, x2) < mx || Math.min(x1, x2) > W - mx)) out[i] = 1; }
   return out;
+}
+// samengevoegde lijnen (ook over kleine openingen) als muur op het raster zetten
+function wallRuns(opts, wall, gw, gh, c) {
+  const M = opts.chain.merged, I = opts.chain.mergedIdx; const toG = (v) => Math.floor(v / c) + 1;
+  for (let k = 0; k < I.length; k++) { if (!opts.useStyle(I[k])) continue;
+    const x1 = M[4 * k], y1 = M[4 * k + 1], x2 = M[4 * k + 2], y2 = M[4 * k + 3]; const L = Math.hypot(x2 - x1, y2 - y1); if (L < (opts.minLen || 0)) continue;
+    const st = Math.max(1, Math.ceil(L / (c * 0.5)));
+    for (let q = 0; q <= st; q++) { const i = toG(x1 + (x2 - x1) * q / st), j = toG(y1 + (y2 - y1) * q / st); if (i >= 0 && j >= 0 && i < gw && j < gh) wall[j * gw + i] = 1; } }
 }
 </script>
 <script>// Rekenmotor stuklijst volgens de regels van de fabrikant (rekenregels_EVO.md).
@@ -1080,9 +1124,9 @@ function scaleXY() {
   }
   if (p.preset && S.kind === 'pdf') { const s = PT_M * Number(p.preset); return { sx: s, sy: s, src: '1:' + p.preset + ' (gekozen)' }; }
   const au = S.autoByPage[S.pageNum];
-  if (au && au.n >= 2) return { sx: au.mpp, sy: au.mpp, src: `automatisch 1:${au.S}`, auto: true };
+  if (au && au.n >= 2) return { sx: au.mpp, sy: au.mpp, src: au.nonStd ? `automatisch ca. 1:${au.S} (uit de maten)` : `automatisch 1:${au.S}`, auto: true };
   // geen bruikbare maten: schaal uit het titelblok overnemen als er maar één staat
-  if (au && S.kind === 'pdf' && au.title && new Set(au.title).size === 1) { const t = au.title[0]; const s = PT_M * t; return { sx: s, sy: s, src: `1:${t} uit het titelblok`, auto: true, title: true }; }
+  if (au && S.kind === 'pdf' && au.title && new Set(au.title).size === 1 && !au.titleConflict) { const t = au.title[0]; const s = PT_M * t; return { sx: s, sy: s, src: `1:${t} uit het titelblok`, auto: true, title: true }; }
   return null;
 }
 function calDeviation() {
@@ -1108,6 +1152,16 @@ async function openFile(file) {
     const sel = $('selPage'); sel.innerHTML = '';
     for (let i = 1; i <= S.pdf.numPages; i++) sel.add(new Option('Pagina ' + i + ' / ' + S.pdf.numPages, i));
     sel.hidden = S.pdf.numPages < 2;
+    // ingescand plan (enkel een afbeelding, geen lijnen): behandelen als foto, zodat de app een ingetekende lijn kan zoeken
+    if (S.pdf.numPages === 1) { try {
+      const pg = await S.pdf.getPage(1); const ol = await pg.getOperatorList(); let paths = 0, imgs = 0;
+      for (const f of ol.fnArray) { if (f === pdfjs.OPS.constructPath) paths++; else if (f === pdfjs.OPS.paintImageXObject || f === pdfjs.OPS.paintInlineImageXObject || f === pdfjs.OPS.paintJpegXObject) imgs++; }
+      if (paths < 30 && imgs > 0) {
+        const vp = pg.getViewport({ scale: Math.min(3, 3000 / Math.max(pg.view[2], pg.view[3])) }); const cv = document.createElement('canvas'); cv.width = Math.round(vp.width); cv.height = Math.round(vp.height);
+        const cx = cv.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, cv.width, cv.height); await pg.render({ canvasContext: cx, viewport: vp }).promise;
+        const blob = await new Promise(r => cv.toBlob(r, 'image/png'));
+        S.scanNote = true; await openFile(new File([blob], file.name.replace(/\.pdf$/i, '') + ' (scan).png', { type: 'image/png' })); return;
+      } } catch (e) { console.error(e); } }
   } else {
     S.kind = 'img'; S.pdf = null; S.bytes = new Uint8Array(await file.arrayBuffer());
     $('selPage').hidden = true;
@@ -1159,6 +1213,7 @@ async function showPage(n) {
   const au = S.autoByPage[n];
   setMode(scaleXY() ? 'trace' : 'cal');
   if (au && au.n >= 2 && !P().cals.length && !P().preset) setHint(`Schaal automatisch bepaald: 1:${au.S}, uit ${au.n} maten op het plan (maten in ${au.unit}). Controleer met Meten (M) op een maat, of klik met Schaal op een maatgetal.`);
+  else if (!scaleXY() && au && au.titleConflict) setHint(`Let op: de schaal 1:${au.title[0]} uit het titelblok klopt niet met de maten op dit plan. Klik op Schaal en dan op een maat die je zeker weet.`);
   else if (!scaleXY()) setHint('Geen schaal gevonden op het plan. Kies hiernaast de schaal die op het plan staat (bv. 1:100), of klik met Schaal op een maatgetal (bv. 2200).');
   else if (au && au.title && !(au.n >= 2)) setHint(`Schaal 1:${au.title[0]} uit het titelblok toegepast. Controleer met Meten (M) op een gekende maat.`);
   if (S.kind === 'img') { try { autoImageTrace(); } catch (e) { console.error(e); } }
@@ -1943,6 +1998,14 @@ function autoFindRoof(silent) {
     S.auto = { seeds: [], ids: [], pre: Object.assign(fillPick.fb.blobMask(fillPick.blob.id, 0, 0), { cell, open: Math.max(2, Math.round((window.__open || 0.6) / sc.sx / cell)) }) }; runAuto(null, 'blob');
     if (S.auto && S.auto.ids.length) { zoomTo(b.bbox); return true; }
   }
+  // grote vakken van het gebouw (elk minstens 15%): samen het dak, kleine stroken errond (luifel, goot) niet
+  const bigs = b.seeds.filter(q => q.a >= 0.15 * b.area); const sumBig = bigs.reduce((t, q) => t + q.a, 0);
+  S.__bigs = bigs.map(q => Math.round(q.a * m2)) + ' / ' + Math.round(b.area * m2);
+  if (bigs.length >= 2 && sumBig >= 0.6 * b.area) {
+    const ks = new Set(bigs.map(q => q.k));
+    S.auto = { seeds: [], ids: [], pre: Object.assign(fb.blobMask(b.id, 0, 0, ks), { cell, close: Math.max(3, Math.round(0.4 / sc.sx / cell)), open: Math.max(2, Math.round((window.__open || 0.6) / sc.sx / cell)) }) }; runAuto(null, 'blob');
+    if (S.auto && S.auto.ids.length) { zoomTo(b.bbox); return true; }
+  }
   if (sd.F < 0.3 * b.area) {
     // dak is door lijnen in veel vakken verdeeld: alle grotere vakken van het gebouw samen nemen
     // dak is door lijnen in veel vakken verdeeld: de buitenrand van het hele gebouw nemen
@@ -2300,9 +2363,10 @@ function refreshSide() {
   else if (au.n >= 2) {
     let cmp = '';
     if (sc && !sc.auto) { const d = (sc.sx - au.mpp) / au.mpp * 100; cmp = `<br><span class="${Math.abs(d) > 1 ? 'warn' : 'okc'}">Jouw schaal wijkt ${fmt(Math.abs(d), 1)} % af van de automatische.</span>`; }
-    ai.innerHTML = `<div style="margin-top:6px"><b>Automatisch:</b> 1:${au.S}, uit ${au.n} van ${au.total} maatgetallen (maten in ${au.unit})${au.inTitle ? ', staat ook in het titelblok' : ''}.${cmp}<div class="row"><button id="bDims">${S.showDims ? 'Verberg' : 'Toon'} gebruikte maten</button></div></div>`;
+    ai.innerHTML = `<div style="margin-top:6px"><b>Automatisch:</b> 1:${au.S}, uit ${au.n} van ${au.total} maatgetallen (maten in ${au.unit})${au.inTitle ? ', staat ook in het titelblok' : ''}.${au.nonStd ? `<br><span class="warn">Het plan is niet op een gewone schaal afgedrukt (verkleind of vergroot)${au.title && au.title.length ? `: de 1:${au.title[0]} in het titelblok klopt niet voor deze pdf` : ''}. De app rekent met de maten op het plan. Meet ter controle één gekende maat.</span>` : ''}${cmp}<div class="row"><button id="bDims">${S.showDims ? 'Verberg' : 'Toon'} gebruikte maten</button></div></div>`;
     $('bDims').onclick = () => { S.showDims = !S.showDims; refreshSide(); draw(); };
-  } else if (au.title && new Set(au.title).size === 1) ai.innerHTML = `<div class="mute" style="margin-top:6px">Geen leesbare maatgetallen op het plan. De schaal 1:${au.title[0]} uit het titelblok wordt gebruikt. Dat klopt enkel als het plan op ware grootte bewaard is: meet ter controle een gekende maat met <b>Meten</b>.</div>`;
+  } else if (au.titleConflict) ai.innerHTML = `<div class="warn" style="margin-top:6px">De schaal 1:${au.title[0]} uit het titelblok klopt niet met de maten op dit plan (het plan is waarschijnlijk verkleind afgedrukt), en de maten zelf geven geen eenduidige schaal. Klik op <b>Schaal</b> en dan op een maat die je zeker weet (bv. de lengte van een dakrand).</div>`;
+  else if (au.title && new Set(au.title).size === 1) ai.innerHTML = `<div class="mute" style="margin-top:6px">Geen leesbare maatgetallen op het plan. De schaal 1:${au.title[0]} uit het titelblok wordt gebruikt. Dat klopt enkel als het plan op ware grootte bewaard is: meet ter controle een gekende maat met <b>Meten</b>.</div>`;
   else ai.innerHTML = `<div class="warn" style="margin-top:6px">Geen schaal uit de maten af te leiden${au.title && au.title.length ? ` (op het plan staan meerdere schalen: ${au.title.map(t => '1:' + t).join(', ')}; kies hierboven de juiste)` : ''}. Of klik op <b>Schaal</b> en dan op een maatgetal.</div>`;
   // tracés
   const box = $('traces'); box.innerHTML = '';
@@ -2763,7 +2827,7 @@ window.addEventListener('resize', resize);
 resize(); setMode('auto'); refreshSide();
 try { const d = JSON.parse(localStorage.getItem('evo-meter::0') || 'null'); if (d && d.manual) { S.manual = d.manual; refreshSide(); } } catch (e) {}
 window.__S = S; // voor testen
-window.__api = { hekwerkGeom, calcOpts, drawSysKey, openFile, showPage, newTrace, pieces, excelRows, exportPdf, scaleXY, followFrom, snap, setMode, refreshSide, fit, P };
+window.__api = { hekwerkGeom, calcOpts, drawSysKey, openFile, showPage, newTrace, pieces, excelRows, exportPdf, scaleXY, followFrom, snap, setMode, refreshSide, fit, P, autoFindRoof };
 </script>
 </body>
 </html>
