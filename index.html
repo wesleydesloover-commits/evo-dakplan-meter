@@ -126,7 +126,7 @@ table.sl tr.zero td{color:#c0c4cc}.sl-sum{display:flex;flex-wrap:wrap;gap:6px 18
       <li data-s="2"><b>Schaal nakijken.</b> Groen = goed. Rood? Klik <b>Schaal</b> en dan op een maatgetal op het plan.</li>
       <li data-s="3"><b>Automatisch tracé</b> (gele knop) en klik op een vrije plek op het dak. Lukt het niet: <b>Zelf klikken</b>, hoek per hoek.</li>
       <li data-s="4"><b>Nakijken.</b> Loopt de lijn langs de dakrand? Punt verkeerd: <b>Aanpassen</b> en verslepen.<br><span class="mute">Optie: komt er een poort, kies <b>Poort (optie)</b> en klik op de lijn. Standaard geen poort.</span></li>
-      <li data-s="5"><b>Uiteinden kiezen</b> hieronder bij elk tracé (standaard vrij). Klik dan <b>Stuklijst</b>: kies het systeem en download Excel of pdf. <b>Plan exporteren</b> geeft het plan met hekwerk en stuklijst.</li>
+      <li data-s="5"><b>Uiteinden nakijken</b> hieronder bij elk tracé (aan een schacht: staander op 0,3 m met dop, zoals Delta Plus). Klik dan <b>Stuklijst</b>: kies het systeem en download Excel of pdf. <b>Plan exporteren</b> geeft het plan met hekwerk en stuklijst.</li>
     </ol>
   </div>
   <h2>Schaal</h2>
@@ -800,6 +800,7 @@ safe-buffer/index.js:
 'use strict';
 const $ = (id) => document.getElementById(id);
 const END_TYPES = ['Vrij uiteinde','Muur - kunststof eindstuk','Muur - alu eindstuk','Muur - zonder eindstuk','Poortje'];
+const OBST_END = 'Muur - zonder eindstuk'; // uiteinde aan schacht of obstakel: staander op 0,3 m, met dop (zoals Delta Plus)
 const VTX_TYPES = ['auto','Buitenhoek','Binnenhoek','Poortje','Geen hoek'];
 const COLORS = ['#e0611a','#1f6feb','#16a34a','#c026d3','#dc2626','#0891b2','#ca8a04','#7c3aed'];
 const PT_M = 0.0254 / 72; // 1 pt in meter op papier
@@ -1559,11 +1560,11 @@ const TOUR = [
     svg: '<svg width="460" height="150" viewBox="0 0 460 150"><rect x="150" y="20" width="290" height="115" rx="6" fill="#8b93a1"/><text x="295" y="85" font-size="13" text-anchor="middle" fill="#fff">Sleep een dakplan hierheen</text><rect x="30" y="40" width="60" height="75" fill="#fff" stroke="#dc2626" stroke-width="2"/><text x="60" y="82" font-size="14" text-anchor="middle" fill="#dc2626" font-weight="bold">PDF</text><path d="M95 78q40-30 80 0" fill="none" stroke="#e0611a" stroke-width="3" stroke-dasharray="6 4"/></svg>' },
   { h: 'Stap 2: schaal nakijken', p: ['De app leest de schaal meestal zelf uit de maten op het plan. Staat rechts een <b>groene</b> schaal, dan is het goed.', 'Staat er rood? Klik op <b>Schaal</b> en dan op een maatgetal op het plan, bv. 2200. De app zoekt de maatlijn zelf en vraagt of het mm, cm of m is.'],
     svg: '<svg width="460" height="150" viewBox="0 0 460 150"><path d="M80 90h300M80 80v20M380 80v20" stroke="#111" stroke-width="2"/><rect x="200" y="58" width="60" height="22" fill="rgba(31,111,235,.15)" stroke="#1f6feb" stroke-width="2"/><text x="230" y="74" font-size="15" text-anchor="middle">2200</text><path d="M262 82l14 34 5-13 13 5z" fill="#111"/><text x="230" y="135" font-size="12" text-anchor="middle" fill="#16a34a" font-weight="bold">Schaal: 1:50</text></svg>' },
-  { h: 'Stap 3: automatisch tracé', p: ['Klik op de gele knop <b>Automatisch tracé</b> en daarna op een vrije plek midden op het dak.', 'De app zoekt de dakrand rondom en legt het hekwerk op de buitenkant. Staat er een schacht, koepel of airco tegen de rand of binnen 1,234 m (de voeten), dan stopt het hekwerk daar met een vrij uiteinde.', 'Is het dak in vakken getekend? Houd <b>Shift</b> ingedrukt en klik op elk vak. Lukt het niet, klik dan met <b>Zelf klikken</b> de hoeken een voor een aan.'],
+  { h: 'Stap 3: automatisch tracé', p: ['Klik op de gele knop <b>Automatisch tracé</b> en daarna op een vrije plek midden op het dak.', 'De app zoekt de dakrand rondom en legt het hekwerk op de buitenkant. Staat er een schacht, koepel of airco tegen de rand of binnen 1,234 m (de voeten), dan stopt het hekwerk daar: laatste staander op 0,3 m, met een dop (zoals Delta Plus).', 'Is het dak in vakken getekend? Houd <b>Shift</b> ingedrukt en klik op elk vak. Lukt het niet, klik dan met <b>Zelf klikken</b> de hoeken een voor een aan.'],
     svg: '<svg width="460" height="150" viewBox="0 0 460 150"><rect x="60" y="20" width="340" height="110" fill="#e8f5e9" stroke="#111" stroke-width="2"/><rect x="200" y="100" width="40" height="30" fill="#fff" stroke="#111" stroke-width="2"/><text x="220" y="119" font-size="9" text-anchor="middle">schacht</text><path d="M200 130H60V20h340v110H240" fill="none" stroke="#e0611a" stroke-width="5"/><circle cx="200" cy="130" r="5" fill="#111"/><circle cx="240" cy="130" r="5" fill="#111"/><path d="M230 60l14 34 5-13 13 5z" fill="#111"/></svg>' },
   { h: 'Stap 4: nakijken en aanpassen', p: ['Kijk of de oranje lijn langs de echte dakrand loopt.', 'Staat een punt verkeerd? Kies <b>Aanpassen</b> en versleep het punt. Rechtsklik op een punt = punt wissen. Dubbelklik op de lijn = punt erbij.', '<b>Optie:</b> een poort wordt niet standaard voorzien. Enkel als de klant er een wil, kies je <b>Poort (optie)</b> en klik je op de lijn waar ze komt.'],
     svg: '<svg width="460" height="150" viewBox="0 0 460 150"><path d="M60 120V30h250" fill="none" stroke="#e0611a" stroke-width="5"/><path d="M310 30l60 30" fill="none" stroke="#e0611a" stroke-width="5" stroke-dasharray="8 6"/><circle cx="370" cy="60" r="7" fill="#fff" stroke="#e0611a" stroke-width="3"/><path d="M372 62l14 34 5-13 13 5z" fill="#111"/><rect x="120" y="8" width="22" height="16" fill="#0891b2"/><text x="131" y="20" font-size="11" fill="#fff" text-anchor="middle" font-weight="bold">P</text><text x="131" y="48" font-size="11" text-anchor="middle" fill="#0891b2">poort</text></svg>' },
-  { h: 'Stap 5: uiteinden en stuklijst', p: ['Rechts zie je per tracé de lengtes. Kies het <b>begin</b> en het <b>einde</b>: vrij uiteinde (standaard), muur (opgaande muur van minstens 1,10 m) of, als optie, een poortje.', 'Klik op <b>Stuklijst</b>. Kies het systeem (bv. vrijstaand recht), plint en hoeken. De app rekent staanders, contragewichten, buizen, hoeken, doppen en schroeven uit volgens de regels van de fabrikant. Download als Excel of pdf.', 'Met <b>Plan exporteren</b> krijg je het plan met het hekwerk erop, plus de stuklijst, in één pdf.'],
+  { h: 'Stap 5: uiteinden en stuklijst', p: ['Rechts zie je per tracé de lengtes. Kies het <b>begin</b> en het <b>einde</b>: tegen een schacht of obstakel "muur zonder eindstuk" (staander op 0,3 m, dop), vrij uiteinde, muur (opgaande muur van minstens 1,10 m) of, als optie, een poortje.', 'Klik op <b>Stuklijst</b>. Kies het systeem (bv. vrijstaand recht), plint en hoeken. De app rekent staanders, contragewichten, buizen, hoeken, doppen en schroeven uit volgens de regels van de fabrikant. Download als Excel of pdf.', 'Met <b>Plan exporteren</b> krijg je het plan met het hekwerk erop, plus de stuklijst, in één pdf.'],
     svg: '<svg width="460" height="150" viewBox="0 0 460 150"><rect x="30" y="30" width="170" height="26" fill="#fff" stroke="#94a3b8"/><text x="40" y="48" font-size="12">Einde: Vrij uiteinde ▾</text><rect x="30" y="70" width="170" height="30" rx="5" fill="#fff" stroke="#111"/><text x="115" y="90" font-size="12" text-anchor="middle">Stuklijst</text><path d="M210 85h50" stroke="#16a34a" stroke-width="3"/><rect x="270" y="30" width="160" height="90" fill="#fff" stroke="#16a34a"/><text x="280" y="50" font-size="11" fill="#16a34a">73x staander, 150x blok ...</text><path d="M270 60h160M270 80h160M270 100h160M320 60v60" stroke="#cbd5e1"/></svg>' },
 ];
 let tourI = 0;
@@ -1649,7 +1650,7 @@ function runAuto(w, how) {
   poly = cleanPoly(poly, 0.15 * u, cell * 1.2);
   const parts = $('chkObst').checked ? splitAtNotches(poly, (Number($('inGap').value) || 6) * u, 0.3 * u, Math.max(cell * 1.5, 0.08 * u)) : [{ pts: poly, closed: true, gaps: [], side: null }];
   const inside = isPdf && $('chkOuter').checked ? footprintTest({ W: S.W, H: S.H, cell, segs: S.segs, sty: S.sty, useStyle: ok, minLen }) : null;
-  parts.forEach(pt => { const t = newTrace(pt.pts, pt.closed); S.auto.ids.push(t.id); if (pt.side) t.side = pt.side; if (!pt.closed) { t.start = 'Vrij uiteinde'; t.end = 'Vrij uiteinde'; }
+  parts.forEach(pt => { const t = newTrace(pt.pts, pt.closed); S.auto.ids.push(t.id); if (pt.side) t.side = pt.side; if (!pt.closed) { t.start = OBST_END; t.end = OBST_END; }
     // naar de buitenkant van de dakrand: telkens naar de volgende evenwijdige lijn zolang die dicht bij ligt
     if (inside) for (let k = 0; k < 10; k++) if (!shiftTrace(t, 1, { quiet: true, maxStep: 1.2 * u, inside })) break; });
   // obstakels binnen de strook van de voeten: daar onderbreken
@@ -1659,7 +1660,7 @@ function runAuto(w, how) {
     for (const id of S.auto.ids.slice()) { const p = P(); const ti = p.traces.findIndex(t => t.id === id); if (ti < 0) continue; const t = p.traces[ti];
       const cut = cutByBand(t.pts, t.closed, t.side, band, 0.1 * u, r.isObst, 0.5 * u); if (!cut) continue;
       p.traces.splice(ti, 1); S.auto.ids = S.auto.ids.filter(x => x !== id); nCut++;
-      cut.forEach(pp => { const nt = newTrace(pp, false); nt.side = t.side; nt.start = 'Vrij uiteinde'; nt.end = 'Vrij uiteinde'; S.auto.ids.push(nt.id); }); }
+      cut.forEach(pp => { const nt = newTrace(pp, false); nt.side = t.side; nt.start = OBST_END; nt.end = OBST_END; S.auto.ids.push(nt.id); }); }
   }
   save(); refreshSide(); draw();
   const ng = parts[0].gaps.length;
@@ -1838,7 +1839,7 @@ function refreshSide() {
       let h = '';
       if (!t.closed) h += `<div class="row"><label>Begin</label><select data-k="start">${END_TYPES.map(o => `<option ${o === t.start ? 'selected' : ''}>${o}</option>`).join('')}</select></div>
                           <div class="row"><label>Einde</label><select data-k="end">${END_TYPES.map(o => `<option ${o === t.end ? 'selected' : ''}>${o}</option>`).join('')}</select></div>
-                          <div class="endhelp"><b>Vrij uiteinde</b>: het hekwerk stopt los, met eindkap (standaard). <b>Muur</b>: het hekwerk sluit aan op een opgaande muur van minstens 1,10 m hoog. <b>Poortje</b> (optie, niet standaard): er komt een poort aan dit uiteinde.</div>`;
+                          <div class="endhelp"><b>Muur - zonder eindstuk</b>: tegen een schacht of obstakel, laatste staander op 0,3 m, met dop (zoals Delta Plus, standaard bij het automatisch tracé). <b>Vrij uiteinde</b>: het hekwerk stopt los, met dop. <b>Muur</b>: het hekwerk sluit aan op een opgaande muur van minstens 1,10 m hoog. <b>Poortje</b> (optie, niet standaard): er komt een poort aan dit uiteinde.</div>`;
       else h += `<div class="mute">Gesloten tracé: begint en eindigt in een hoek.</div>`;
       if (S.kind === 'pdf') h += `<div class="row"><span class="mute">Op de verkeerde lijn?</span><button data-act="out" title="Elk stuk naar de eerstvolgende evenwijdige lijn aan de buitenkant schuiven">Lijn naar buiten</button><button data-act="in" title="Elk stuk naar de eerstvolgende evenwijdige lijn aan de binnenkant schuiven">Lijn naar binnen</button></div>`;
       h += `<div class="row"><button data-act="flip">Dak aan andere kant</button><button data-act="rev">Richting omdraaien</button><button data-act="del" style="color:#c62828">Wissen</button></div>
@@ -2209,7 +2210,7 @@ function help() {
   <ul><li>Online: <a href="https://cloudconvert.com/dwg-to-pdf" target="_blank" rel="noopener">CloudConvert DWG naar PDF</a>. Let op: het plan wordt dan naar een externe dienst gestuurd; doe dat niet bij vertrouwelijke plannen.</li>
   <li>Op je pc, gratis van Autodesk: <a href="https://www.autodesk.com/eu/products/dwg/viewers" target="_blank" rel="noopener">DWG TrueView</a> (Windows), afdrukken naar pdf. Kies afdrukken op schaal (bv. 1:100), dan kan je hier de schaal kiezen.</li>
   <li>Of vraag de architect om een pdf. Een pdf rechtstreeks uit het tekenprogramma is het beste: dan werkt snappen.</li></ul>
-  <p class="mute">Alles gebeurt in je eigen browser. Het plan wordt nergens naartoe gestuurd. EVO Dakplan Meter v1.7, gebouwd met PDF.js (Apache 2.0), pdf-lib (MIT) en msgreader (Apache 2.0).</p>
+  <p class="mute">Alles gebeurt in je eigen browser. Het plan wordt nergens naartoe gestuurd. EVO Dakplan Meter v1.7.1, gebouwd met PDF.js (Apache 2.0), pdf-lib (MIT) en msgreader (Apache 2.0).</p>
   <button class="prim" onclick="closeModal()">Sluiten</button>`);
 }
 
