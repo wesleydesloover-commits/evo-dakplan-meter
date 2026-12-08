@@ -1978,10 +1978,16 @@ function autoImageTrace() {
   const totPx = segs.reduce((x, q) => x + q.L, 0); const shortS = segs.slice().sort((x, y) => x.L - y.L)[0];
   const known = S.mailShort || (S.mailLengths.length === 1 ? S.mailLengths[0] : null);
   const p = P();
-  if (known && !p.cals.length && !p.preset) { p.cals.push({ a: shortS.a, b: shortS.b, m: known, auto: 'korte zijde' }); save(); refreshSide(); draw(); }
+  S.imgCand = [];
+  if (known && !p.cals.length && !p.preset) { S.imgCand.push({ a: shortS.a, b: shortS.b, m: known, auto: 'korte zijde' }); applyImgScale(); }
   setMode('edit'); setHint(scaleXY() ? 'Tracé gelegd op de getekende lijn. Kijk de lengtes en de uiteinden na.' : 'Tracé gelegd op de getekende lijn. Geef nog een lengte op voor de schaal.');
   imageTraceInfo();
   return true;
+}
+// meerdere mogelijke schalen (korte zijde uit de mail, totale lengte van de foto): neem altijd de veilige, die de grootste lengte geeft
+function applyImgScale() {
+  const c = (S.imgCand || []).slice().sort((x, y) => y.m / Math.hypot(y.b.x - y.a.x, y.b.y - y.a.y) - x.m / Math.hypot(x.b.x - x.a.x, x.b.y - x.a.y))[0];
+  if (!c) return; const p = P(); p.cals = [c]; p.preset = null; save(); refreshSide(); draw();
 }
 function imageTraceInfo() {
   const r = S.imgLine; if (!r) return; const sc = scaleXY(); const t = P().traces[0]; if (!t) return;
@@ -1991,15 +1997,15 @@ function imageTraceInfo() {
   const cal = P().cals[0];
   modal(`<h3>Getekende lijn gevonden op de foto</h3>
     <p>De app vond een ${r.hue} lijn met ${m} stuk${m > 1 ? 'ken' : ''} (${r.closed ? 'gesloten' : 'open'}) en legde het tracé erop.</p>
-    ${sc ? `<p>Schaal: ${cal && cal.auto === 'korte zijde' ? `de kortste zijde = <b>${fmt(cal.m)} m</b> (uit de mail)` : cal && cal.auto === 'totaal' ? `de totale lengte = <b>${fmt(cal.m)} m</b> (ingegeven)` : esc(sc.src)}. Daarmee: ${segs.map(v => fmt(v) + ' m').join(' + ')} = <b>${fmt(tot)} m</b>.</p>` : '<p class="warn">Nog geen schaal: geef hieronder een lengte die je kent.</p>'}
+    ${sc ? `<p>Schaal: ${cal && cal.auto === 'korte zijde' ? `de kortste zijde = <b>${fmt(cal.m)} m</b> (uit de mail)` : cal && cal.auto === 'totaal' ? `de totale lengte = <b>${fmt(cal.m)} m</b> (ingegeven)` : esc(sc.src)}. Daarmee: ${segs.map(v => fmt(v) + ' m').join(' + ')} = <b>${fmt(tot)} m</b>.${(S.imgCand || []).length > 1 ? ` <span class="okc">Van ${S.imgCand.length} mogelijke schalen nam de app de veilige: die met de grootste lengte, zodat er nooit te weinig materiaal is.</span> <span class="mute">(${S.imgCand.map(c => c.auto + ' ' + fmt(c.m) + ' m: ' + fmt(c.m / Math.hypot(c.b.x - c.a.x, c.b.y - c.a.y) * totPx) + ' m').join(', ')})</span>` : ''} De stuklijst rondt per tracé naar boven af.</p>` : '<p class="warn">Nog geen schaal: geef hieronder een lengte die je kent.</p>'}
     <p>Staat op de foto de totale lengte van de lijn (bv. de meetlat van Google Earth of Geopunt)? Typ ze hier, dan zet de app de schaal daarop. Getallen <i>in</i> de foto leest de app niet zelf.</p>
     <div class="row"><label>Totale lengte van de lijn (m)</label><input id="imTot" style="width:90px" placeholder="bv. 31,70"> <button class="prim" id="imOk">Schaal hierop zetten</button></div>
     ${S.mailLengths.length ? '<div class="row"><span class="mute">Of de kortste zijde is:</span> ' + S.mailLengths.map(v => `<button data-ms="${v}">${fmt(v)} m</button>`).join(' ') + '</div>' : ''}
     <p class="mute" style="font-size:12px">Een luchtfoto is nooit helemaal op schaal: reken op een paar procent verschil. Kijk de uiteinden na (tegen een muur of vrij).</p>
     <button onclick="closeModal()">Sluiten</button>`);
-  const setCal = (a, b, v) => { const p = P(); p.cals = [{ a, b, m: v, auto: 'totaal' }]; p.preset = null; save(); refreshSide(); draw(); imageTraceInfo(); };
+  const setCal = (a, b, v) => { S.imgCand = (S.imgCand || []).filter(c => c.auto !== 'totaal'); S.imgCand.push({ a, b, m: v, auto: 'totaal' }); applyImgScale(); imageTraceInfo(); };
   $('imOk').onclick = () => { const v = parseFloat(($('imTot').value || '').replace(',', '.')); if (!(v > 0)) return; const a = r.pts[0]; setCal(a, { x: a.x + totPx, y: a.y }, v); };
-  document.querySelectorAll('#modalCard [data-ms]').forEach(b => b.onclick = () => { const v = Number(b.dataset.ms); const segsP = []; for (let i = 0; i < m; i++) { const a = r.pts[i], c = r.pts[(i + 1) % n]; segsP.push({ a, b: c, L: Math.hypot(c.x - a.x, c.y - a.y) }); } const s0 = segsP.sort((x, y) => x.L - y.L)[0]; const p = P(); p.cals = [{ a: s0.a, b: s0.b, m: v, auto: 'korte zijde' }]; save(); refreshSide(); draw(); imageTraceInfo(); });
+  document.querySelectorAll('#modalCard [data-ms]').forEach(b => b.onclick = () => { const v = Number(b.dataset.ms); const segsP = []; for (let i = 0; i < m; i++) { const a = r.pts[i], c = r.pts[(i + 1) % n]; segsP.push({ a, b: c, L: Math.hypot(c.x - a.x, c.y - a.y) }); } const s0 = segsP.sort((x, y) => x.L - y.L)[0]; S.imgCand = (S.imgCand || []).filter(c => c.auto !== 'korte zijde'); S.imgCand.push({ a: s0.a, b: s0.b, m: v, auto: 'korte zijde' }); applyImgScale(); imageTraceInfo(); });
 }
 function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]); }
 function showMail() {
@@ -2509,7 +2515,7 @@ function help() {
   <ul><li>Online: <a href="https://cloudconvert.com/dwg-to-pdf" target="_blank" rel="noopener">CloudConvert DWG naar PDF</a>. Let op: het plan wordt dan naar een externe dienst gestuurd; doe dat niet bij vertrouwelijke plannen.</li>
   <li>Op je pc, gratis van Autodesk: <a href="https://www.autodesk.com/eu/products/dwg/viewers" target="_blank" rel="noopener">DWG TrueView</a> (Windows), afdrukken naar pdf. Kies afdrukken op schaal (bv. 1:100), dan kan je hier de schaal kiezen.</li>
   <li>Of vraag de architect om een pdf. Een pdf rechtstreeks uit het tekenprogramma is het beste: dan werkt snappen.</li></ul>
-  <p class="mute">Alles gebeurt in je eigen browser. Het plan wordt nergens naartoe gestuurd. EVO Dakplan Meter v1.8.1, gebouwd met PDF.js (Apache 2.0), pdf-lib (MIT) en msgreader (Apache 2.0).</p>
+  <p class="mute">Alles gebeurt in je eigen browser. Het plan wordt nergens naartoe gestuurd. EVO Dakplan Meter v1.8.2, gebouwd met PDF.js (Apache 2.0), pdf-lib (MIT) en msgreader (Apache 2.0).</p>
   <button class="prim" onclick="closeModal()">Sluiten</button>`);
 }
 
