@@ -1693,11 +1693,11 @@ function stuklijstXlsx() {
   const e6 = ['', '', '', '', '', ''];
   const head = [['Stuklijst dakhekwerk', '', '', '', '', ''], ['Plan', S.fileName || '', '', '', '', ''], ['Datum', new Date().toLocaleDateString('nl-BE'), '', '', '', ''],
     ['Keuzes', `${o.merk}, ${o.norm}, ${o.sys}, ${o.typ}${o.typ === 'Neerklapbaar' ? ' (sectie ' + o.nksec + ')' : ''}, stijl ${r.stijlArt}, plint ${o.plint}, hoeken ${o.hoek}, ${o.afw}, poort ${o.poort}, één traject: ${o.traject}`, '', '', '', ''],
-    ['Gemeten lengte (m)', Math.round(s.Lin * 100) / 100, '', '', '', ''], ['Gerekende lengte (m)', s.Ltot, '', '', '', ''], e6, ['Omschrijving', 'Artikel', 'Aantal', 'Prijs/st. (EUR)', 'Totaal (EUR)', 'Berekening']];
+    ...(S.mailNote ? [['Opmerking', S.mailNote, '', '', '', '']] : []), ['Gemeten lengte (m)', Math.round(s.Lin * 100) / 100, '', '', '', ''], ['Gerekende lengte (m)', s.Ltot, '', '', '', ''], e6, ['Omschrijving', 'Artikel', 'Aantal', 'Prijs/st. (EUR)', 'Totaal (EUR)', 'Berekening']];
   const it = r.items.filter(i => i.art && i.q > 0).map(i => [i.name || i.art, i.art, i.q, i.pr == null ? 'geen prijs' : i.pr, i.tot == null ? '' : i.tot, i.how]);
   const tot = [['Totaal verkoopprijs excl. btw', '', '', '', r.total, `aankoopprijs x ${RULES.saleInfo.factor}`]];
   const warn = r.warn.length ? [e6, ['Meldingen', r.warn.join(' | '), '', '', '', '']] : [];
-  const sh1 = { name: 'Stuklijst', rows: head.concat(it, tot, warn), widths: [55, 16, 8, 14, 13, 60], bold: new Set([0, 7, 8 + it.length]) };
+  const sh1 = { name: 'Stuklijst', rows: head.concat(it, tot, warn), widths: [55, 16, 8, 14, 13, 60], bold: new Set([0, head.length - 1, head.length + it.length]) };
   const sh2 = { name: 'Tracés', rows: [['Tracé', 'Lengte stuk (m)', 'Begin van tracé', 'Na dit stuk komt', 'Staanders', 'Eindstaanders']].concat(r.det.map((d, i) => [d.tr, d.len, rows[i].begin || '', d.E, d.L, d.M])), widths: [8, 15, 26, 26, 10, 13], bold: new Set([0]) };
   return makeXlsx([sh1, sh2]);
 }
@@ -1709,6 +1709,7 @@ async function stuklijstPdfPage(doc) {
   const line = (t, x, f, sz, col) => page.drawText(clean(t), { x, y, size: sz || 9, font: f || font, color: col || rgb(0, 0, 0) });
   line('Stuklijst dakhekwerk', L, bold, 16); y -= 20;
   line(`${S.fileName || ''}   ${new Date().toLocaleDateString('nl-BE')}`, L, font, 9); y -= 13;
+  if (S.mailNote) { line('Opmerking: ' + S.mailNote.slice(0, 110), L, font, 9); y -= 13; }
   line(`${o.merk}, ${o.norm}, ${o.sys}, ${o.typ}, stijl ${r.stijlArt}, plint ${o.plint}, hoeken ${o.hoek}, ${o.afw}, een traject: ${o.traject}`, L, font, 8); y -= 13;
   line(`Gemeten ${fmt(r.S.Lin, 2)} m, gerekend ${fmt(r.S.Ltot, 0)} m, ${r.S.Stijlen} staanders, ${r.S.Hoeken} hoeken, ${r.S.Doppen} doppen, ${r.S.Poortjes} poorten`, L, bold, 9); y -= 20;
   const rt = (t, xr, f, sz) => { const w = (f || font).widthOfTextAtSize(clean(t), sz || 9); page.drawText(clean(t), { x: xr - w, y, size: sz || 9, font: f || font }); };
@@ -1914,7 +1915,7 @@ async function openMail(file) {
   const u8 = new Uint8Array(await file.arrayBuffer());
   const mail = /\.eml$/i.test(file.name) ? parseEml(u8) : parseMsg(u8);
   mail.fileName = file.name;
-  S.mail = mail; S.mailLengths = findLengths(mail.subject + '\n' + mail.body); S.mailShort = findShortSide(mail.subject + '\n' + mail.body);
+  S.mail = mail; S.mailLengths = findLengths(mail.subject + '\n' + mail.body); S.mailShort = findShortSide(mail.subject + '\n' + mail.body) || (S.mailLengths.length === 1 ? S.mailLengths[0] : null); S.mailTotal = null; S.mailNote = ''; S.mailConfirmed = false;
   $('bMail').hidden = false;
   showMail();
 }
@@ -1976,10 +1977,12 @@ function autoImageTrace() {
   const segs = []; const n = r.pts.length, m = r.closed ? n : n - 1;
   for (let i = 0; i < m; i++) { const a = r.pts[i], b = r.pts[(i + 1) % n]; segs.push({ a, b, L: Math.hypot(b.x - a.x, b.y - a.y) }); }
   const totPx = segs.reduce((x, q) => x + q.L, 0); const shortS = segs.slice().sort((x, y) => x.L - y.L)[0];
-  const known = S.mailShort || (S.mailLengths.length === 1 ? S.mailLengths[0] : null);
+  const known = S.mailConfirmed ? S.mailShort : (S.mailShort || (S.mailLengths.length === 1 ? S.mailLengths[0] : null));
   const p = P();
   S.imgCand = [];
-  if (known && !p.cals.length && !p.preset) { S.imgCand.push({ a: shortS.a, b: shortS.b, m: known, auto: 'korte zijde' }); applyImgScale(); }
+  if (known && !p.cals.length && !p.preset) S.imgCand.push({ a: shortS.a, b: shortS.b, m: known, auto: 'korte zijde' });
+  if (S.mailTotal && !p.cals.length && !p.preset) { const a0 = r.pts[0]; S.imgCand.push({ a: a0, b: { x: a0.x + totPx, y: a0.y }, m: S.mailTotal, auto: 'totaal mail' }); }
+  if (S.imgCand.length) applyImgScale();
   setMode('edit');
   if (p.preset || (p.cals.length && !p.cals[0].auto)) { setHint('Tracé gelegd op de getekende lijn.'); return true; }
   setHint('Tracé gelegd op de getekende lijn. Maten op de foto lezen…');
@@ -2022,7 +2025,7 @@ function addOcrCandidates(words, segs, totPx) {
 }
 function imgScaleMsg() {
   const sc = scaleXY(); if (!sc) return ''; const c = P().cals[0]; const t = P().traces[0]; const L = t ? pieces(t, sc).reduce((x, p) => x + p.len, 0) : 0;
-  const lab = (c) => c.auto === 'korte zijde' ? `korte zijde ${fmt(c.m)} m uit de mail` : c.auto === 'foto' ? `${fmt(c.m)} m gelezen op de foto` : c.auto === 'totaal' ? `${fmt(c.m)} m ingegeven` : 'eigen schaal';
+  const lab = (c) => c.auto === 'korte zijde' ? `korte zijde ${fmt(c.m)} m uit de mail` : c.auto === 'totaal mail' ? `totale lengte ${fmt(c.m)} m uit de mail` : c.auto === 'foto' ? `${fmt(c.m)} m gelezen op de foto` : c.auto === 'totaal' ? `${fmt(c.m)} m ingegeven` : 'eigen schaal';
   const alt = (S.imgCand || []).length > 1 ? ` Van ${S.imgCand.length} mogelijke schalen (${S.imgCand.map(lab).join(', ')}) nam de app de veilige, met de grootste lengte.` : '';
   return `Schaal automatisch: ${c ? lab(c) : ''}. Tracé ${fmt(L)} m.${alt} Kijk de uiteinden na.`;
 }
@@ -2050,25 +2053,44 @@ function imageTraceInfo() {
   document.querySelectorAll('#modalCard [data-ms]').forEach(b => b.onclick = () => { const v = Number(b.dataset.ms); const segsP = []; for (let i = 0; i < m; i++) { const a = r.pts[i], c = r.pts[(i + 1) % n]; segsP.push({ a, b: c, L: Math.hypot(c.x - a.x, c.y - a.y) }); } const s0 = segsP.sort((x, y) => x.L - y.L)[0]; S.imgCand = (S.imgCand || []).filter(c => c.auto !== 'korte zijde'); S.imgCand.push({ a: s0.a, b: s0.b, m: v, auto: 'korte zijde' }); applyImgScale(); imageTraceInfo(); });
 }
 function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]); }
+function mailKeyLines(body) {
+  const lines = (body || '').split(/\r?\n/).map(l => l.replace(/\s+/g, ' ').trim()).filter(l => l.length > 3);
+  const key = /(offerte|leuning|hekwerk|balustrade|valbeveiliging|kort|lang|zijde|kant|dak|meter|\d\s?m\b|\dm\d)/i, skip = /^(van|from|aan|to|cc|verzonden|sent|onderwerp|subject|tel|t\s?\+|w\s|www|mail|e-mail|btw|be ?0)\b|https?:|<http|@/i;
+  return lines.filter(l => key.test(l) && !skip.test(l)).slice(0, 4);
+}
 function showMail() {
   const m = S.mail; if (!m) return;
   const usable = m.atts.map((a, i) => ({ ...a, i })).filter(a => (/^image\//.test(a.type) || /\.(png|jpe?g|gif|bmp)$/i.test(a.name)) ? a.data.length > 15000 : (a.type === 'application/pdf' || /\.pdf$/i.test(a.name)));
-  const hidden = m.atts.length - usable.length;
-  let body = esc((m.body || '').replace(/[ \t\u00a0\u200b]+$/gm, '').replace(/\n{3,}/g, '\n\n').trim().slice(0, 5000));
-  modal(`<h3>Mail: ${esc(m.subject || m.fileName)}</h3>
-    <div class="mute" style="font-size:12px">${esc(m.from)}</div>
-    ${S.mailLengths.length ? `<p><b>Lengtes in de tekst:</b> ${S.mailLengths.map(v => fmt(v) + ' m').join(', ')}. <span class="mute">Die kan je gebruiken met Schaal.</span></p>` : '<p class="mute">Geen lengtes gevonden in de tekst.</p>'}
-    <div style="white-space:pre-wrap;max-height:200px;overflow:auto;border:1px solid var(--line);border-radius:6px;padding:6px;font-size:12px;background:#fafbfc">${body || '<i>Geen tekst.</i>'}</div>
-    <h3 style="margin-top:12px">Afbeeldingen en plannen in de mail</h3>
-    ${usable.length ? '<div style="display:flex;flex-wrap:wrap;gap:8px">' + usable.map(a => /pdf/i.test(a.type + a.name) ? `<button data-att="${a.i}" style="width:160px;height:120px">PDF<br>${esc(a.name)}</button>` : `<button data-att="${a.i}" style="padding:2px;width:160px;height:120px;overflow:hidden"><img src="${URL.createObjectURL(new Blob([a.data], { type: a.type || guessType(a.name) }))}" style="max-width:150px;max-height:110px"></button>`).join('') + '</div>' : '<p class="mute">Geen bruikbare afbeeldingen of pdf-bestanden gevonden.</p>'}
-    ${hidden ? `<p class="mute" style="font-size:12px">${hidden} kleine afbeelding(en) verborgen (logo's, iconen).</p>` : ''}
-    <p class="mute" style="font-size:12px">Klik een afbeelding om ze als plan te openen. Staat er een getekende lijn op (bv. de meetlijn van Google Earth), dan legt de app het tracé erop en zet ze de schaal zelf met de maten uit de mail en op de foto.</p>
-    <button onclick="closeModal()">Sluiten</button>`);
-  document.querySelectorAll('#modalCard [data-att]').forEach(b => b.onclick = async () => {
-    const a = m.atts[Number(b.dataset.att)]; closeModal();
+  // beste plan: een pdf, anders de grootste afbeelding
+  const best = usable.slice().sort((a, b) => (/pdf/i.test(b.type + b.name) - /pdf/i.test(a.type + a.name)) || (b.data.length - a.data.length))[0];
+  const key = mailKeyLines(m.body);
+  const body = esc((m.body || '').replace(/[ \t ​]+$/gm, '').replace(/\n{3,}/g, '\n\n').trim().slice(0, 5000));
+  const others = S.mailLengths.filter(v => v !== S.mailShort);
+  modal(`<h3>Mail gelezen: ${esc(m.subject || m.fileName)}</h3>
+    <div class="mute" style="font-size:12px;margin-bottom:8px">${esc(m.from)}</div>
+    <div class="box" style="background:#f8fafc">
+      <b>1. Dit vond de app in de mail</b>
+      ${key.length ? `<div style="margin:6px 0;padding:6px 8px;border-left:3px solid var(--acc,#e0611a);background:#fff;font-size:13px">${key.map(esc).join('<br>')}</div>` : '<p class="mute">Geen vraag of maten gevonden in de tekst.</p>'}
+      <b>2. Kijk de maten na</b> <span class="mute" style="font-size:12px">(aanpassen of aanvullen mag)</span>
+      <div class="row" style="margin-top:4px"><label style="min-width:190px">Korte zijde van het dak (m)</label><input id="mlShort" style="width:90px" value="${S.mailShort ? fmt(S.mailShort) : ''}" placeholder="bv. 8,21"></div>
+      <div class="row"><label style="min-width:190px">Totale lengte hekwerk (m)</label><input id="mlTot" style="width:90px" value="${S.mailTotal ? fmt(S.mailTotal) : ''}" placeholder="als gekend"></div>
+      ${others.length ? `<div class="mute" style="font-size:12px">Andere lengtes in de tekst: ${others.map(v => fmt(v) + ' m').join(', ')}</div>` : ''}
+      <div class="row" style="margin-top:4px"><label style="min-width:190px">Opmerking voor de offerte</label><input id="mlNote" style="flex:1" value="${esc(S.mailNote || '')}" placeholder="bv. klant en projectnummer"></div>
+      <b style="display:block;margin-top:8px">3. Kies het plan of de foto</b>
+      ${usable.length ? '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:4px">' + usable.map(a => `<label style="cursor:pointer;border:2px solid ${a === best ? 'var(--acc,#e0611a)' : 'var(--line,#ddd)'};border-radius:6px;padding:4px;text-align:center" data-pick="${a.i}"><input type="radio" name="mlAtt" value="${a.i}" ${a === best ? 'checked' : ''}><br>${/pdf/i.test(a.type + a.name) ? `<div style="width:150px;height:100px;display:flex;align-items:center;justify-content:center;font-weight:bold;color:#dc2626">PDF<br>${esc(a.name)}</div>` : `<img src="${URL.createObjectURL(new Blob([a.data], { type: a.type || guessType(a.name) }))}" style="max-width:150px;max-height:100px">`}</label>`).join('') + '</div>' : '<p class="warn">Geen plan of foto in de mail gevonden.</p>'}
+    </div>
+    <p style="font-size:13px">Na <b>Bevestigen</b> opent de app het gekozen plan, zoekt ze de getekende lijn en zet ze de schaal met deze maten (en wat er op de foto staat). Bij twijfel neemt ze de veilige schaal, met de grootste lengte.</p>
+    <div class="row"><button class="prim" id="mlOk" ${usable.length ? '' : 'disabled'}>Bevestigen en plan openen</button><button onclick="closeModal()">Annuleren</button></div>
+    <details style="margin-top:8px"><summary class="mute" style="cursor:pointer;font-size:12px">Volledige mailtekst tonen</summary><div style="white-space:pre-wrap;max-height:200px;overflow:auto;border:1px solid var(--line);border-radius:6px;padding:6px;font-size:12px;background:#fafbfc">${body || '<i>Geen tekst.</i>'}</div></details>`);
+  document.querySelectorAll('#modalCard [data-pick]').forEach(l => l.onclick = () => document.querySelectorAll('#modalCard [data-pick]').forEach(o => o.style.borderColor = o === l ? 'var(--acc,#e0611a)' : 'var(--line,#ddd)'));
+  const num = (id) => { const v = parseFloat(($(id).value || '').replace(/\s/g, '').replace(',', '.')); return v > 0 ? v : null; };
+  $('mlOk').onclick = async () => {
+    S.mailShort = num('mlShort'); S.mailTotal = num('mlTot'); S.mailNote = $('mlNote').value.trim(); S.mailConfirmed = true;
+    const sel = document.querySelector('#modalCard input[name=mlAtt]:checked'); if (!sel) return;
+    const a = m.atts[Number(sel.value)]; closeModal();
     const f = new File([a.data], a.name || 'afbeelding.png', { type: a.type || guessType(a.name) });
     await openFile(f).catch(err => fail(err));
-  });
+  };
 }
 
 // ---------- maatgetallen ----------
@@ -2562,7 +2584,7 @@ function help() {
   <ul><li>Online: <a href="https://cloudconvert.com/dwg-to-pdf" target="_blank" rel="noopener">CloudConvert DWG naar PDF</a>. Let op: het plan wordt dan naar een externe dienst gestuurd; doe dat niet bij vertrouwelijke plannen.</li>
   <li>Op je pc, gratis van Autodesk: <a href="https://www.autodesk.com/eu/products/dwg/viewers" target="_blank" rel="noopener">DWG TrueView</a> (Windows), afdrukken naar pdf. Kies afdrukken op schaal (bv. 1:100), dan kan je hier de schaal kiezen.</li>
   <li>Of vraag de architect om een pdf. Een pdf rechtstreeks uit het tekenprogramma is het beste: dan werkt snappen.</li></ul>
-  <p class="mute">Alles gebeurt in je eigen browser. Het plan wordt nergens naartoe gestuurd. EVO Dakplan Meter v1.8.3, gebouwd met PDF.js (Apache 2.0), tesseract.js (Apache 2.0), pdf-lib (MIT) en msgreader (Apache 2.0).</p>
+  <p class="mute">Alles gebeurt in je eigen browser. Het plan wordt nergens naartoe gestuurd. EVO Dakplan Meter v1.8.4, gebouwd met PDF.js (Apache 2.0), tesseract.js (Apache 2.0), pdf-lib (MIT) en msgreader (Apache 2.0).</p>
   <button class="prim" onclick="closeModal()">Sluiten</button>`);
 }
 
