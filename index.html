@@ -414,7 +414,7 @@ function unitChoice(ratio, title) {
 function scaleFromDim(V, L, title) { return unitChoice(V / L, title || []); }
 function autoScale(items, segs, near, ok) {
   const title = titleScales(items);
-  const res = [], weak = [];
+  const res = [], weak = []; autoScale.spans = [res, weak];
   for (const it of items) {
     if (!/^\s*±?\s*\d{2,6}([.,]\d{1,3})?\s*$/.test(it.str)) continue;
     if (parseFloat(it.str.replace(/[±\s]/g, '').replace(',', '.')) < 50) continue;
@@ -883,12 +883,19 @@ function chainLengths(segs, gapTol) {
 }
 // Kader en titelblok van het blad: lange lijnen vlak bij de rand van het blad zijn geen dakrand.
 function frameLines(segs, chain, W, H) {
-  const n = segs.length / 4; const out = new Uint8Array(n); const mx = W * 0.04, my = H * 0.04;
+  // kader en titelblok: rechte lange lijnen (60% van het blad) op max. 4% van de rand.
+  // Uitzondering: een gevel die dicht tegen de rand getekend is: die heeft een evenwijdige tweede lijn vlak ernaast (muur, opstand)
+  // en loopt niet over bijna het hele blad (85%).
+  const n = segs.length / 4; const out = new Uint8Array(n); const mx = W * 0.04, my = H * 0.04; const cand = [];
   for (let i = 0; i < n; i++) { const x1 = segs[4 * i], y1 = segs[4 * i + 1], x2 = segs[4 * i + 2], y2 = segs[4 * i + 3]; const L = chain ? chain[i] : Math.hypot(x2 - x1, y2 - y1);
     const dx = Math.abs(x2 - x1), dy = Math.abs(y2 - y1); if (Math.min(dx, dy) > 0.02 * Math.max(dx, dy)) continue; // kader is altijd recht
     const hor = dy < dx;
-    if (hor && L >= W * 0.6 && (Math.max(y1, y2) < my || Math.min(y1, y2) > H - my)) out[i] = 1;
-    if (!hor && L >= H * 0.6 && (Math.max(x1, x2) < mx || Math.min(x1, x2) > W - mx)) out[i] = 1; }
+    if (hor && L >= W * 0.6 && (Math.max(y1, y2) < my || Math.min(y1, y2) > H - my)) cand.push({ i, hor, p: (y1 + y2) / 2, lo: Math.min(x1, x2), hi: Math.max(x1, x2), full: L >= W * 0.85 });
+    if (!hor && L >= H * 0.6 && (Math.max(x1, x2) < mx || Math.min(x1, x2) > W - mx)) cand.push({ i, hor, p: (x1 + x2) / 2, lo: Math.min(y1, y2), hi: Math.max(y1, y2), full: L >= H * 0.85 }); }
+  for (const c of cand) { if (c.full) { out[c.i] = 1; continue; }
+    const dmax = 0.01 * (c.hor ? H : W);
+    const twin = cand.some(d => d !== c && d.hor === c.hor && !d.full && Math.abs(d.p - c.p) > 0.3 && Math.abs(d.p - c.p) <= dmax && Math.min(c.hi, d.hi) - Math.max(c.lo, d.lo) >= 0.5 * Math.min(c.hi - c.lo, d.hi - d.lo));
+    if (!twin) out[c.i] = 1; }
   return out;
 }
 // samengevoegde lijnen (ook over kleine openingen) als muur op het raster zetten
@@ -1129,7 +1136,7 @@ const S = {
   mode: 'trace', pages: {}, manual: [], sel: -1,
   draft: null, cal: null, meas: null, hover: null, hlStyle: -1,
   drag: null, mouse: null, dpr: window.devicePixelRatio || 1,
-  texts: [], autoByPage: {}, showDims: false, hoverText: null, mail: null, mailLengths: [],
+  texts: [], autoByPage: {}, dimByPage: {}, showDims: false, hoverText: null, mail: null, mailLengths: [],
 };
 const P = () => { // gegevens van de huidige pagina
   if (!S.pages[S.pageNum]) S.pages[S.pageNum] = { preset: '', cals: [], traces: [] };
@@ -1183,10 +1190,35 @@ function distM(a, b, sc) { sc = sc || scaleXY(); if (!sc) return null; return Ma
 const fmt = (v, d = 2) => { if (v == null || !isFinite(v)) return '?'; const s = Math.abs(v).toFixed(d).split('.'); return (v < 0 ? '-' : '') + s[0].replace(/\B(?=(\d{3})+(?!\d))/g, '.') + (s[1] ? ',' + s[1] : ''); };
 
 // ---------- plan openen ----------
+
+// lijnstukken die op een gevonden maatlijn liggen (tussen de 2 uiteinden van een maat met maatgetal)
+function dimLines(spans) {
+  const s = S.segs, n = S.sty.length, out = new Uint8Array(n); const tol = Math.max(S.W, S.H) * 0.0004;
+  // echte maatlijn: aan een uiteinde snijdt een doorgetrokken hulplijn (loodrecht) de maatlijn en steekt aan beide kanten uit.
+  // Een dakrand waar toevallig een maatgetal naast staat, maakt daar een hoek (de lijn erop loopt maar naar één kant).
+  const tickAt = (x, y, ux, uy) => { const R = Math.max(S.W, S.H) * 0.006, eps = Math.max(S.W, S.H) * 0.0004; let neg = false, pos = false;
+    for (const i of segsNear(x, y, R)) { const st = S.styles[S.sty[i]]; if (st.kind !== 's' || st.dash) continue; const x1 = s[4*i], y1 = s[4*i+1], x2 = s[4*i+2], y2 = s[4*i+3]; const l = Math.hypot(x2 - x1, y2 - y1); if (l < eps) continue;
+      const vx = (x2 - x1) / l, vy = (y2 - y1) / l; if (Math.abs(vx * ux + vy * uy) > 0.1) continue;
+      if (Math.abs(-(x - x1) * vy + (y - y1) * vx) > tol * 2) continue; // gaat door het eindpunt
+      const t1 = (x1 - x) * vx + (y1 - y) * vy, t2 = (x2 - x) * vx + (y2 - y) * vy; const lo = Math.min(t1, t2), hi = Math.max(t1, t2);
+      if (lo < -eps && hi > -tol) neg = true; if (hi > eps && lo < tol) pos = true; if (neg && pos) return true; }
+    return false; };
+  S.__dimDbg = [0, 0];
+  for (const r of spans) { const ax = r.a.x, ay = r.a.y, bx = r.b.x, by = r.b.y; const L = Math.hypot(bx - ax, by - ay); if (L < tol * 10) continue; const ux = (bx - ax) / L, uy = (by - ay) / L;
+    const spanTick = tickAt(ax, ay, ux, uy) || tickAt(bx, by, ux, uy); if (spanTick) S.__dimDbg[0]++; else S.__dimDbg[1]++;
+    for (const i of segsNear((ax + bx) / 2, (ay + by) / 2, L / 2 + tol)) { if (S.styles[S.sty[i]].kind !== 's') continue;
+      const x1 = s[4*i], y1 = s[4*i+1], x2 = s[4*i+2], y2 = s[4*i+3];
+      if (Math.abs(-(x1 - ax) * uy + (y1 - ay) * ux) > tol || Math.abs(-(x2 - ax) * uy + (y2 - ay) * ux) > tol) continue;
+      const t1 = (x1 - ax) * ux + (y1 - ay) * uy, t2 = (x2 - ax) * ux + (y2 - ay) * uy; if (Math.max(t1, t2) < -tol || Math.min(t1, t2) > L + tol) continue;
+      // geen hulplijn aan de maat zelf (bv. tussen rasterlijnen): dan aan de uiteinden van de lijn zelf kijken
+      if (!spanTick && !tickAt(x1, y1, ux, uy) && !tickAt(x2, y2, ux, uy)) continue;
+      out[i] = 1; } }
+  return out;
+}
 async function openFile(file) {
   if (/\.(msg|eml)$/i.test(file.name)) { await openMail(file); return; }
   S.file = file; S.fileName = file.name; S.fileSize = file.size;
-  S.pages = {}; S.sel = -1; S.draft = null; S.cal = null; S.meas = null; S.pageNum = 1;
+  S.pages = {}; S.autoByPage = {}; S.dimByPage = {}; S.sel = -1; S.draft = null; S.cal = null; S.meas = null; S.pageNum = 1;
   const isPdf = /pdf$/i.test(file.type) || /\.pdf$/i.test(file.name);
   setHint('Plan laden…');
   if (isPdf) {
@@ -1252,7 +1284,9 @@ async function showPage(n) {
     setHint('Maten op het plan lezen om de schaal te bepalen…');
     await new Promise(r => setTimeout(r, 30));
     try { S.autoByPage[n] = autoScale(S.texts, S.segs, (x, y, R) => segsNear(x, y, R), (i) => S.styles[S.sty[i]].kind === 's'); } catch (e) { console.error(e); S.autoByPage[n] = { n: 0, title: [] }; }
+    try { S.dimByPage[n] = dimLines(autoScale.spans ? autoScale.spans[0].concat(autoScale.spans[1]) : []); } catch (e) { console.error(e); }
   }
+  // maatlijnen: enkel gebruikt bij een dak in veel vakken (buitenrand van het hele gebouw), zie autoFindRoof
   refreshSide(); draw();
   const au = S.autoByPage[n];
   setMode(scaleXY() ? 'trace' : 'cal');
@@ -1750,7 +1784,7 @@ function click(e) {
     cutSegment(h.ti, h.i);
   } else if (S.mode === 'delpt') {
     const h = hitVertex(evPos(e).sx, evPos(e).sy); if (!h) { setHint('Klik precies op een punt van het tracé.'); return; }
-    deleteVertex(h.ti, h.vi); setHint('Punt gewist. Klik op een volgend punt, of kies een andere knop.');
+    deleteVertex(h.ti, h.vi);
   } else if (S.mode === 'lower') {
     const q = evPos(e); addLowerRoof(S2W(q.sx, q.sy));
   } else if (S.mode === 'highest') {
@@ -1985,7 +2019,25 @@ function insertVertexAt({ sx, sy }) {
 }
 function deleteVertex(ti, vi) {
   const t = P().traces[ti]; if (t.pts.length <= 2) { setHint('Een tracé heeft minstens 2 punten. Wis het hele tracé met Delete.'); return; }
-  t.pts.splice(vi, 1); shiftVt(t, vi, -1); if (t.closed && t.pts.length < 3) t.closed = false; save(); refreshSide(); draw();
+  // Trapje of overbodige hoek: de lijnen ervoor en erna doortrekken tot ze elkaar raken, zo blijft het tracé dicht en haaks
+  const n = t.pts.length, at = (k) => t.closed ? ((k % n) + n) % n : k;
+  const ia = at(vi - 1), ib = at(vi + 1), iap = at(vi - 2), ibn = at(vi + 2);
+  const okIdx = (k) => k >= 0 && k < n; let done = false;
+  if (okIdx(ia) && okIdx(ib) && okIdx(iap) && okIdx(ibn) && new Set([iap, ia, vi, ib, ibn]).size === 5 && (!t.closed || n >= 6)) {
+    const A = t.pts[ia], B = t.pts[ib], A0 = t.pts[iap], B1 = t.pts[ibn], Pp = t.pts[vi];
+    const d1 = { x: A.x - A0.x, y: A.y - A0.y }, d2 = { x: B1.x - B.x, y: B1.y - B.y }, dab = { x: B.x - A.x, y: B.y - A.y };
+    const nrm = (v) => Math.hypot(v.x, v.y) || 1; const sinA = (u, v) => Math.abs(u.x * v.y - u.y * v.x) / (nrm(u) * nrm(v));
+    const lPA = Math.hypot(Pp.x - A.x, Pp.y - A.y), lPB = Math.hypot(Pp.x - B.x, Pp.y - B.y);
+    if (sinA(d1, d2) > 0.5 && Math.min(lPA, lPB) < 0.25 * Math.max(nrm(d1), nrm(d2)) && sinA(dab, d1) + sinA(dab, d2) > 0.05) {
+      const den = d1.x * d2.y - d1.y * d2.x; const s = ((B.x - A.x) * d2.y - (B.y - A.y) * d2.x) / den; const Q = { x: A.x + d1.x * s, y: A.y + d1.y * s };
+      const reach = 3 * Math.max(Math.hypot(Pp.x - A.x, Pp.y - A.y), Math.hypot(Pp.x - B.x, Pp.y - B.y));
+      if (s > -0.05 && Math.hypot(Q.x - Pp.x, Q.y - Pp.y) <= reach) {
+        const del = [ia, vi, ib].sort((x, y) => y - x); for (const k of del) { t.pts.splice(k, 1); shiftVt(t, k, -1); }
+        const pos = (ia < vi && vi < ib) ? ia : 0; // bij een gesloten tracé rond punt 0: vooraan (de lus sluit toch)
+        t.pts.splice(pos, 0, Q); shiftVt(t, pos, 1); done = true;
+        setHint('Punt gewist: de lijnen ervoor en erna zijn doorgetrokken tot ze elkaar raken (nieuwe hoek). Klik op een volgend punt, of kies een andere knop.'); } } }
+  if (!done) { t.pts.splice(vi, 1); shiftVt(t, vi, -1); setHint('Punt gewist: de punten ernaast zijn rechtstreeks verbonden. Klik op een volgend punt, of kies een andere knop.'); }
+  if (t.closed && t.pts.length < 3) t.closed = false; save(); refreshSide(); draw(); return true;
 }
 function shiftVt(t, at, d) { const nv = {}; for (const k in t.vt) { const i = Number(k); if (d < 0 && i === at) continue; nv[i >= at ? i + d : i] = t.vt[k]; } t.vt = nv; }
 function finishDraft(close) {
@@ -2159,7 +2211,7 @@ function shiftTrace(t, dir, o = {}) {
     const ux = (b.x - a.x) / L, uy = (b.y - a.y) / L; const nx = -uy * t.side, ny = ux * t.side; // naar het dak
     const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2; let best = null;
     for (const i of segsNear(mx, my, L / 2 + 3 * u)) {
-      if (!S.snapOn[S.sty[i]] || S.styles[S.sty[i]].kind !== 's') continue;
+      if (!S.snapOn[S.sty[i]] || S.styles[S.sty[i]].kind !== 's' || (o.skip && o.skip[i])) continue;
       const x1 = s[4*i], y1 = s[4*i+1], x2 = s[4*i+2], y2 = s[4*i+3]; const sl = Math.hypot(x2 - x1, y2 - y1); if (sl < Math.min(L * 0.3, 1 * u)) continue;
       if (Math.abs(((x2 - x1) * ux + (y2 - y1) * uy) / sl) < 0.9995) continue;
       const off = -((x1 - a.x) * nx + (y1 - a.y) * ny) * dir; // >0 = in de gevraagde richting
@@ -2245,7 +2297,13 @@ function autoFindRoof0(silent) {
     // dak is door lijnen in veel vakken verdeeld: alle grotere vakken van het gebouw samen nemen
     // dak is door lijnen in veel vakken verdeeld: de buitenrand van het hele gebouw nemen
     const minA = (window.__minA || 5) / m2;
-    S.auto = { seeds: [], ids: [], pre: Object.assign(fb.blobMask(b.id, 0, 0), { cell, open: Math.max(2, Math.round((window.__open || 0.6) / sc.sx / cell)) }) }; runAuto(null, 'blob');
+    // buitenrand van het hele gebouw: maatlijnen (met hun hulplijnen aan het gebouw vast) niet meenemen, anders komt de rand op de maatlijn
+    let fbU = fb, bU = b; const dm = S.dimByPage[S.pageNum];
+    if (dm && dm.some(v => v)) { const fbD = findBuildings({ chain: S.chain, close: window.__close || 1, W: S.W, H: S.H, cell, segs: S.segs, sty: S.sty, minLen: 1.0 * u, minA: 1.5 * u * u, useStyle: (i) => S.snapOn[S.sty[i]] && S.styles[S.sty[i]].kind === 's' && !(S.frame && S.frame[i]) && !dm[i] });
+      const cx = (b.bbox[0] + b.bbox[2]) / 2, cy = (b.bbox[1] + b.bbox[3]) / 2;
+      const bD = fbD.blobs.filter(x => x.seeds.length && x.bbox[0] <= cx && x.bbox[2] >= cx && x.bbox[1] <= cy && x.bbox[3] >= cy && x.area >= 0.7 * b.area).sort((p, q) => q.area - p.area)[0];
+      if (bD) { fbU = fbD; bU = bD; } }
+    S.auto = { seeds: [], ids: [], noDim: fbU !== fb ? dm : null, pre: Object.assign(fbU.blobMask(bU.id, 0, 0), { cell, open: Math.max(2, Math.round((window.__open || 0.6) / sc.sx / cell)) }) }; runAuto(null, 'blob');
   } else runAuto({ x: sd.x, y: sd.y }, 'new');
   const ids = S.auto ? S.auto.ids.length : 0; if (!ids) return false;
   zoomTo(b.bbox);
@@ -2282,7 +2340,7 @@ function runAuto(w, how) {
   if (isPdf && S.chain && S.chain.merged.length) { const M = S.chain.merged, nm = M.length / 4; const all = []; for (let i = 0; i < nm; i++) all.push(i);
     poly = refineOnLines(poly, M, () => all, (i) => Math.hypot(M[4*i+2] - M[4*i], M[4*i+3] - M[4*i+1]) >= Math.max(minLen, 0.5 * u), cell * 3); }
   poly = S.auto.pre ? cleanPoly(poly, 0.5 * u, 0.3 * u) : cleanPoly(poly, 0.15 * u, cell * 1.2);
-  const inside = isPdf && $('chkOuter').checked ? footprintTest({ chain: S.chain, W: S.W, H: S.H, cell, segs: S.segs, sty: S.sty, useStyle: ok, minLen }) : null;
+  const inside = isPdf && $('chkOuter').checked ? footprintTest({ chain: S.chain, W: S.W, H: S.H, cell, segs: S.segs, sty: S.sty, useStyle: (i) => ok(i) && !(S.auto.noDim && S.auto.noDim[i]), minLen }) : null;
   Object.assign(S.auto, { poly, r, u, cell, inside, skipNotch: new Set(), skipObst: new Set(), ms: Math.round(performance.now() - t0) });
   buildAuto();
   const ob = S.auto.obstacles || [];
@@ -2304,7 +2362,7 @@ function buildAuto() {
     skip.found.forEach(g => obst.push({ kind: 'notch', key: g.key, at: g.mid, w: g.len / u, d: g.depth / u, stop: false }));
   } else parts = [{ pts: A.poly, closed: true, gaps: [], side: null }];
   parts.forEach(pt => { const t = newTrace(pt.pts, pt.closed); A.ids.push(t.id); if (pt.side) t.side = pt.side; if (!pt.closed) { t.start = OBST_END; t.end = OBST_END; }
-    if (A.inside) { const orig = t.pts.map(q => ({ x: q.x, y: q.y })); for (let k = 0; k < 10; k++) if (!shiftTrace(t, 1, { quiet: true, maxStep: 1.2 * u, inside: A.inside, orig, maxTotal: A.fromFill ? 0.8 * u : 0 })) break; } });
+    if (A.inside) { const orig = t.pts.map(q => ({ x: q.x, y: q.y })); for (let k = 0; k < 10; k++) if (!shiftTrace(t, 1, { quiet: true, maxStep: 1.2 * u, inside: A.inside, orig, maxTotal: A.fromFill ? 0.8 * u : 0, skip: A.noDim })) break; } });
   // obstakels binnen de strook van de voeten
   if ($('chkObst').checked && A.r.obstId) {
     const band = (Number($('inFoot').value) || 1.234) * u; const hits = new Map();
@@ -3106,7 +3164,7 @@ window.addEventListener('resize', resize);
 resize(); setMode('auto'); refreshSide();
 try { const d = JSON.parse(localStorage.getItem('evo-meter::0') || 'null'); if (d && d.manual) { S.manual = d.manual; refreshSide(); } } catch (e) {}
 window.__S = S; // voor testen
-window.__api = { hekwerkGeom, calcOpts, drawSysKey, openFile, showPage, newTrace, pieces, excelRows, exportPdf, scaleXY, followFrom, snap, setMode, refreshSide, fit, P, autoFindRoof, addLowerRoof, applyLevel };
+window.__api = { hekwerkGeom, calcOpts, drawSysKey, openFile, showPage, newTrace, pieces, excelRows, exportPdf, scaleXY, followFrom, snap, setMode, refreshSide, fit, P, autoFindRoof, addLowerRoof, applyLevel, deleteVertex };
 </script>
 </body>
 </html>
