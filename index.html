@@ -260,6 +260,9 @@ function extractSegments(opList, OPS, baseTransform) {
         const w = kind === 's' ? st.lw * sc : 0;
         const sid = styleId(kind === 's' ? st.color : st.fill, w, kind, kind === 's' && st.dash);
         const S = styles[sid];
+        // vullen + omlijnen: ook als vlak bewaren (kleur van het vlak, bv. groen dak)
+        const both = kind === 's' && paintOp !== OPS.stroke && paintOp !== OPS.closeStroke;
+        const sid2 = both ? styleId(st.fill, 0, 'f', false) : -1; const S2 = both ? styles[sid2] : null;
         const tx = (x, y) => [m[0]*x + m[2]*y + m[4], m[1]*x + m[3]*y + m[5]];
         let cx = 0, cy = 0, sx = 0, sy = 0;
         const add = (x1, y1, x2, y2) => {
@@ -267,6 +270,7 @@ function extractSegments(opList, OPS, baseTransform) {
           const L = Math.hypot(q[0]-p[0], q[1]-p[1]);
           if (L < 1e-3) return;
           segs.push(p[0], p[1], q[0], q[1]); sty.push(sid); S.count++; S.length += L;
+          if (S2) { segs.push(p[0], p[1], q[0], q[1]); sty.push(sid2); S2.count++; S2.length += L; }
         };
         for (let k = 0; k < data.length;) {
           switch (data[k++]) {
@@ -449,10 +453,10 @@ function autoTraceRegion(opts) {
       if (lum < (opts.thr || 150)) wall[id(i + 1, j + 1)] = 1;
     }
   }
-  const dilate = (src, r) => {
+  const dilate = (src, r, sq) => {
     if (!r) return src; let a = src;
     for (let k = 0; k < r; k++) { const b = new Uint8Array(N);
-      for (let j = 1; j < gh - 1; j++) for (let i = 1; i < gw - 1; i++) { const p = id(i, j); if (a[p] || a[p - 1] || a[p + 1] || a[p - gw] || a[p + gw]) b[p] = 1; }
+      for (let j = 1; j < gh - 1; j++) for (let i = 1; i < gw - 1; i++) { const p = id(i, j); if (a[p] || a[p - 1] || a[p + 1] || a[p - gw] || a[p + gw] || (sq && (a[p - gw - 1] || a[p - gw + 1] || a[p + gw - 1] || a[p + gw + 1]))) b[p] = 1; }
       a = b; }
     return a;
   };
@@ -475,7 +479,7 @@ function autoTraceRegion(opts) {
     const fill = (m) => { const o = flood(m, (() => { const b = []; for (let i = 0; i < gw; i++) b.push(id(i, 0), id(i, gh - 1)); for (let j = 0; j < gh; j++) b.push(id(0, j), id(gw - 1, j)); return b; })()).reg; const f = new Uint8Array(N); for (let p = 0; p < N; p++) f[p] = o[p] ? 0 : 1; return f; };
     let m = fill(opts.pre.mask); const R = opts.pre.open || 3;
     const inv = new Uint8Array(N); for (let p = 0; p < N; p++) inv[p] = m[p] ? 0 : 1;
-    const er = dilate(inv, R); const m2 = new Uint8Array(N); for (let p = 0; p < N; p++) m2[p] = er[p] ? 0 : 1; m = dilate(m2, R);
+    const er = dilate(inv, R, true); const m2 = new Uint8Array(N); for (let p = 0; p < N; p++) m2[p] = er[p] ? 0 : 1; m = dilate(m2, R, true);
     const lab2 = new Int32Array(N); const st2 = new Int32Array(N); let best = 0, bestN = 0, nl = 0;
     for (let p0 = 0; p0 < N; p0++) { if (!m[p0] || lab2[p0]) continue; nl++; let t = 0, n = 0; lab2[p0] = nl; st2[t++] = p0;
       while (t) { const p = st2[--t]; n++; for (const q of [p - 1, p + 1, p - gw, p + gw]) if (q >= 0 && q < N && m[q] && !lab2[q]) { lab2[q] = nl; st2[t++] = q; } }
@@ -1923,6 +1927,22 @@ function autoFindRoof(silent) {
   S.__vak = top.map(q => ({ a: Math.round(q.a * m2), F: Math.round(q.F * m2), h: Math.round(q.hole * m2) }));
   const sd = (ok[0] || top[0]);
   setMode('auto');
+  // dakvlak in kleur ingekleurd (bv. groen dak): de rand van dat vlak is de dakrand, niet de gevel/luifel errond
+  const sat = (c) => { const r = parseInt(c.slice(1, 3), 16), g = parseInt(c.slice(3, 5), 16), bl = parseInt(c.slice(5, 7), 16); return Math.max(r, g, bl) - Math.min(r, g, bl); };
+  let fillPick = null;
+  S.__fill = [];
+  S.styles.forEach((st, si) => {
+    if (st.kind !== 'f' || sat(st.color) < 40 || st.length * sc.sx < 20) return;
+    const fbf = findBuildings({ chain: S.chain, W: S.W, H: S.H, cell, segs: S.segs, sty: S.sty, minLen: 0, minA: 1.5 * u * u, useStyle: (i) => S.sty[i] === si });
+    for (const fb2 of fbf.blobs) { const q = fb2.bbox, B = b.bbox; const m = 0.05 * Math.max(B[2] - B[0], B[3] - B[1]);
+      const inside = q[0] >= B[0] - m && q[1] >= B[1] - m && q[2] <= B[2] + m && q[3] <= B[3] + m;
+      S.__fill.push({ c: st.color, a: Math.round(fb2.area * m2), inside });
+      if (inside && fb2.area >= 0.4 * b.area && fb2.area < 0.98 * b.area && (!fillPick || fb2.area > fillPick.blob.area)) fillPick = { fb: fbf, blob: fb2 }; }
+  });
+  if (fillPick) {
+    S.auto = { seeds: [], ids: [], pre: Object.assign(fillPick.fb.blobMask(fillPick.blob.id, 0, 0), { cell, open: Math.max(2, Math.round((window.__open || 0.6) / sc.sx / cell)) }) }; runAuto(null, 'blob');
+    if (S.auto && S.auto.ids.length) { zoomTo(b.bbox); return true; }
+  }
   if (sd.F < 0.3 * b.area) {
     // dak is door lijnen in veel vakken verdeeld: alle grotere vakken van het gebouw samen nemen
     // dak is door lijnen in veel vakken verdeeld: de buitenrand van het hele gebouw nemen
