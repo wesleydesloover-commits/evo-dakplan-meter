@@ -703,6 +703,76 @@ function findBuildings(opts) {
   };
   return { blobs: out, fillInfo };
 }
+// Een getekende lijn in een felle kleur op een foto of screenshot zoeken (bv. de gele meetlijn van Google Earth).
+// Geeft { pts (beeldcoördinaten), closed, hue, n } of null.
+function detectDrawnLine(img, maxDim) {
+  const W0 = img.naturalWidth || img.width, H0 = img.naturalHeight || img.height; const s = Math.min(1, (maxDim || 1400) / Math.max(W0, H0));
+  const w = Math.max(1, Math.round(W0 * s)), h = Math.max(1, Math.round(H0 * s)); const N = w * h;
+  const cv = document.createElement('canvas'); cv.width = w; cv.height = h; const cx = cv.getContext('2d'); cx.drawImage(img, 0, 0, w, h);
+  const d = cx.getImageData(0, 0, w, h).data; const bin = new Int8Array(N).fill(-1);
+  for (let p = 0; p < N; p++) { const r = d[4 * p] / 255, g = d[4 * p + 1] / 255, b = d[4 * p + 2] / 255; const mx = Math.max(r, g, b), mn = Math.min(r, g, b); const sat = mx ? (mx - mn) / mx : 0;
+    if (sat < 0.6 || mx < 0.55) continue; let hue; const c = mx - mn; if (mx === r) hue = ((g - b) / c + 6) % 6; else if (mx === g) hue = (b - r) / c + 2; else hue = (r - g) / c + 4; bin[p] = Math.floor(hue * 2) % 12; }
+  const diag = Math.hypot(w, h); let best = null; const stk = new Int32Array(N);
+  for (let hb = 0; hb < 12; hb++) {
+    let m = new Uint8Array(N); let any = 0; for (let p = 0; p < N; p++) if (bin[p] === hb) { m[p] = 1; any++; } if (any < 30) continue;
+    // kleine onderbrekingen (hoekmarkeringen) dichten
+    for (let k = 0; k < 3; k++) { const b2 = new Uint8Array(N); for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const p = y * w + x; if (m[p] || m[p - 1] || m[p + 1] || m[p - w] || m[p + w]) b2[p] = 1; } m = b2; }
+    const lab = new Int32Array(N); let id = 0;
+    for (let p0 = 0; p0 < N; p0++) { if (!m[p0] || lab[p0]) continue; id++; let top = 0, cnt = 0, x0 = 1e9, x1 = -1, y0 = 1e9, y1 = -1; lab[p0] = id; stk[top++] = p0;
+      while (top) { const p = stk[--top]; cnt++; const x = p % w, y = (p - x) / w; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+        for (const q of [p - 1, p + 1, p - w, p + w]) if (q >= 0 && q < N && m[q] && !lab[q]) { lab[q] = id; stk[top++] = q; } }
+      const dg = Math.hypot(x1 - x0, y1 - y0); const thick = cnt / Math.max(1, (x1 - x0) + (y1 - y0));
+      if (dg > diag * 0.15 && thick < 14 && (!best || dg > best.dg)) best = { dg, id, lab: lab.slice ? lab : lab, hb, cnt, p0 }; }
+    if (best && best.hb === hb) best.mask = (() => { const mm = new Uint8Array(N); for (let p = 0; p < N; p++) if (lab[p] === best.id) mm[p] = 1; return mm; })();
+  }
+  if (!best) return null;
+  const M = best.mask;
+  const bfs = (src) => { const dist = new Int32Array(N).fill(-1), par = new Int32Array(N).fill(-1); let qh = 0, qt = 0; dist[src] = 0; stk[qt++] = src; let far = src;
+    while (qh < qt) { const p = stk[qh++]; if (dist[p] > dist[far]) far = p; for (const q of [p - 1, p + 1, p - w, p + w]) if (q >= 0 && q < N && M[q] && dist[q] < 0) { dist[q] = dist[p] + 1; par[q] = p; stk[qt++] = q; } }
+    return { far, dist, par }; };
+  const A = bfs(best.p0).far; const r = bfs(A); const B = r.far;
+  const path = []; for (let p = B; p >= 0; p = r.par[p]) { path.push({ x: p % w, y: (p - p % w) / w }); if (p === A) break; }
+  // dekt het pad de hele lijn? anders is het een gesloten lijn
+  let near = 0; const R = 8; const occ = new Uint8Array(N); path.forEach(q => { for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) { const x = q.x + dx, y = q.y + dy; if (x >= 0 && y >= 0 && x < w && y < h) occ[y * w + x] = 1; } });
+  for (let p = 0; p < N; p++) if (M[p] && occ[p]) near++;
+  const closed = near < best.cnt * 0.75;
+  let pts;
+  if (!closed) {
+    pts = dpOpen(path, Math.max(3, diag * 0.006));
+    // korte staartjes aan de uiteinden (hoekmarkering, eindpunt) weg
+    const segL = (i) => Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y);
+    let tot = 0; for (let i = 0; i + 1 < pts.length; i++) tot += segL(i);
+    while (pts.length > 2 && segL(0) < Math.max(12, tot * 0.04)) pts.shift();
+    while (pts.length > 2 && segL(pts.length - 2) < Math.max(12, tot * 0.04)) pts.pop();
+  }
+  else {
+    // buitencontour van de gevulde lijn, daarna halve lijndikte naar binnen negeren
+    const out = new Uint8Array(N); let top = 0; const push = (p) => { if (!M[p] && !out[p]) { out[p] = 1; stk[top++] = p; } };
+    for (let x = 0; x < w; x++) { push(x); push((h - 1) * w + x); } for (let y = 0; y < h; y++) { push(y * w); push(y * w + w - 1); }
+    while (top) { const p = stk[--top]; const x = p % w; if (x > 0) push(p - 1); if (x < w - 1) push(p + 1); if (p >= w) push(p - w); if (p < N - w) push(p + w); }
+    // binnenrand: vrije pixels die niet buiten liggen en grenzen aan de lijn
+    const inner = []; for (let p = 0; p < N; p++) if (!M[p] && !out[p]) inner.push(p);
+    if (!inner.length) return null;
+    let sx = 0, sy = 0; inner.forEach(p => { sx += p % w; sy += (p - p % w) / w; });
+    const c0 = { x: sx / inner.length, y: sy / inner.length };
+    // contour via hoeken rond het middelpunt
+    const ring = path.length ? [] : []; const angBins = 720; const rad = new Float64Array(angBins).fill(-1);
+    for (let p = 0; p < N; p++) { if (!M[p]) continue; const x = p % w, y = (p - x) / w; const a = Math.floor(((Math.atan2(y - c0.y, x - c0.x) + Math.PI) / (2 * Math.PI)) * angBins) % angBins; const rr = Math.hypot(x - c0.x, y - c0.y); if (rad[a] < 0 || rr < rad[a]) rad[a] = rr; }
+    for (let a = 0; a < angBins; a++) if (rad[a] > 0) { const t = (a + 0.5) / angBins * 2 * Math.PI - Math.PI; ring.push({ x: c0.x + Math.cos(t) * rad[a], y: c0.y + Math.sin(t) * rad[a] }); }
+    pts = dpClosed(ring, Math.max(3, diag * 0.006));
+  }
+  if (pts.length < 2) return null;
+  const hueNames = ['rode', 'oranje', 'gele', 'gele', 'groene', 'groene', 'cyaan', 'blauwe', 'blauwe', 'paarse', 'magenta', 'rode'];
+  return { pts: pts.map(q => ({ x: (q.x + 0.5) / s, y: (q.y + 0.5) / s })), closed, hue: hueNames[best.hb], n: best.cnt };
+}
+function dpOpen(pts, eps) {
+  if (pts.length < 3) return pts.slice();
+  const keep = new Uint8Array(pts.length); keep[0] = keep[pts.length - 1] = 1; const st = [[0, pts.length - 1]];
+  while (st.length) { const [i, j] = st.pop(); const a = pts[i], b = pts[j]; const L = Math.hypot(b.x - a.x, b.y - a.y) || 1; let mx = -1, k = -1;
+    for (let q = i + 1; q < j; q++) { const dd = Math.abs((b.x - a.x) * (a.y - pts[q].y) - (a.x - pts[q].x) * (b.y - a.y)) / L; if (dd > mx) { mx = dd; k = q; } }
+    if (mx > eps) { keep[k] = 1; st.push([i, k], [k, j]); } }
+  return pts.filter((_, i) => keep[i]);
+}
 </script>
 <script>// Rekenmotor stuklijst volgens de regels van de fabrikant (rekenregels_EVO.md).
 // RULES wordt bij het bouwen ingeplakt: regels, omschrijvingen en VERKOOPprijzen (nooit aankoopprijzen).
@@ -1024,6 +1094,7 @@ async function showPage(n) {
   if (au && au.n >= 2 && !P().cals.length && !P().preset) setHint(`Schaal automatisch bepaald: 1:${au.S}, uit ${au.n} maten op het plan (maten in ${au.unit}). Controleer met Meten (M) op een maat, of klik met Schaal op een maatgetal.`);
   else if (!scaleXY()) setHint('Geen schaal gevonden op het plan. Kies hiernaast de schaal die op het plan staat (bv. 1:100), of klik met Schaal op een maatgetal (bv. 2200).');
   else if (au && au.title && !(au.n >= 2)) setHint(`Schaal 1:${au.title[0]} uit het titelblok toegepast. Controleer met Meten (M) op een gekende maat.`);
+  if (S.kind === 'img' && !S.pendingRestore) { try { autoImageTrace(); } catch (e) { console.error(e); } }
   if (S.kind === 'pdf' && scaleXY() && !P().traces.length && !S.pendingRestore) {
     setHint('Dakrand zoeken…'); await new Promise(r => setTimeout(r, 30));
     try { if (!autoFindRoof(true)) setHint('Het dak werd niet automatisch gevonden. Klik op Automatisch tracé en dan op een vrije plek op het dak.'); } catch (e) { console.error(e); }
@@ -1332,7 +1403,7 @@ function draw() {
   }
   // kalibratielijnen
   if (S.hlObst) { const q = W2S(S.hlObst); ctx.strokeStyle = '#dc2626'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(q.x, q.y, 26, 0, 7); ctx.stroke(); }
-  P().cals.forEach((c, i) => { lineDash(ctx, W2S(c.a), W2S(c.b), '#1f6feb'); label(ctx, mid(W2S(c.a), W2S(c.b)), `K${i + 1}: ${fmt(c.m, 3)} m`, 6, -8, '#1f6feb'); });
+  P().cals.forEach((c, i) => { if (c.auto === 'totaal') return; lineDash(ctx, W2S(c.a), W2S(c.b), '#1f6feb'); label(ctx, mid(W2S(c.a), W2S(c.b)), `K${i + 1}: ${fmt(c.m, 3)} m`, 6, -8, '#1f6feb'); });
   for (const tmp of [S.cal, S.meas]) if (tmp && tmp.a) {
     const b = tmp.b || S.mouse; if (!b) continue; lineDash(ctx, W2S(tmp.a), W2S(b), tmp === S.cal ? '#1f6feb' : '#111');
     const L = distM(tmp.a, b, sc); if (L != null) label(ctx, W2S(b), fmt(L, 3) + ' m', 14, -14, '#111');
@@ -1843,7 +1914,7 @@ async function openMail(file) {
   const u8 = new Uint8Array(await file.arrayBuffer());
   const mail = /\.eml$/i.test(file.name) ? parseEml(u8) : parseMsg(u8);
   mail.fileName = file.name;
-  S.mail = mail; S.mailLengths = findLengths(mail.subject + '\n' + mail.body);
+  S.mail = mail; S.mailLengths = findLengths(mail.subject + '\n' + mail.body); S.mailShort = findShortSide(mail.subject + '\n' + mail.body);
   $('bMail').hidden = false;
   showMail();
 }
@@ -1889,6 +1960,46 @@ function findLengths(text) {
   const r3 = /(\d{1,5}(?:[.,]\d{1,2})?)\s?cm(?![a-z²³])/gi; while ((m = r3.exec(t))) add(num(m[1]) / 100);
   const r4 = /(\d{2,6})\s?mm(?![a-z²³])/gi; while ((m = r4.exec(t))) add(num(m[1]) / 1000);
   return out;
+}
+// "korte kant is 8m21", "korte zijde 8,21 m"
+function findShortSide(text) {
+  const t = text || ''; const m = /kort\w*\s+(?:kant|zijde)?[^\d\n]{0,20}(\d{1,3})\s?m\s?(\d{1,2})(?!\d)/i.exec(t) || null;
+  if (m) return Number(m[1]) + Number(m[2]) / (m[2].length === 1 ? 10 : 100);
+  const m2 = /kort\w*\s+(?:kant|zijde)?[^\d\n]{0,20}(\d{1,4}(?:[.,]\d{1,3})?)\s?m(?![a-z])/i.exec(t); return m2 ? parseFloat(m2[1].replace(',', '.')) : null;
+}
+// Foto of screenshot: getekende lijn zoeken, tracé leggen en schaal zetten met een lengte uit de mail
+function autoImageTrace() {
+  if (S.kind !== 'img' || !S.img || P().traces.length) return false;
+  let r = null; try { r = detectDrawnLine(S.img, 1400); } catch (e) { console.error(e); }
+  if (!r) return false;
+  const t = newTrace(r.pts, r.closed); S.imgLine = r;
+  const segs = []; const n = r.pts.length, m = r.closed ? n : n - 1;
+  for (let i = 0; i < m; i++) { const a = r.pts[i], b = r.pts[(i + 1) % n]; segs.push({ a, b, L: Math.hypot(b.x - a.x, b.y - a.y) }); }
+  const totPx = segs.reduce((x, q) => x + q.L, 0); const shortS = segs.slice().sort((x, y) => x.L - y.L)[0];
+  const known = S.mailShort || (S.mailLengths.length === 1 ? S.mailLengths[0] : null);
+  const p = P();
+  if (known && !p.cals.length && !p.preset) { p.cals.push({ a: shortS.a, b: shortS.b, m: known, auto: 'korte zijde' }); save(); refreshSide(); draw(); }
+  setMode('edit'); setHint(scaleXY() ? 'Tracé gelegd op de getekende lijn. Kijk de lengtes en de uiteinden na.' : 'Tracé gelegd op de getekende lijn. Geef nog een lengte op voor de schaal.');
+  imageTraceInfo();
+  return true;
+}
+function imageTraceInfo() {
+  const r = S.imgLine; if (!r) return; const sc = scaleXY(); const t = P().traces[0]; if (!t) return;
+  const segs = []; const n = r.pts.length, m = r.closed ? n : n - 1;
+  for (let i = 0; i < m; i++) { const a = r.pts[i], b = r.pts[(i + 1) % n]; segs.push(Math.hypot((b.x - a.x) * (sc ? sc.sx : 0), (b.y - a.y) * (sc ? sc.sy : 0))); }
+  const tot = segs.reduce((x, q) => x + q, 0); const totPx = (() => { let L = 0; for (let i = 0; i < m; i++) { const a = r.pts[i], b = r.pts[(i + 1) % n]; L += Math.hypot(b.x - a.x, b.y - a.y); } return L; })();
+  const cal = P().cals[0];
+  modal(`<h3>Getekende lijn gevonden op de foto</h3>
+    <p>De app vond een ${r.hue} lijn met ${m} stuk${m > 1 ? 'ken' : ''} (${r.closed ? 'gesloten' : 'open'}) en legde het tracé erop.</p>
+    ${sc ? `<p>Schaal: ${cal && cal.auto === 'korte zijde' ? `de kortste zijde = <b>${fmt(cal.m)} m</b> (uit de mail)` : cal && cal.auto === 'totaal' ? `de totale lengte = <b>${fmt(cal.m)} m</b> (ingegeven)` : esc(sc.src)}. Daarmee: ${segs.map(v => fmt(v) + ' m').join(' + ')} = <b>${fmt(tot)} m</b>.</p>` : '<p class="warn">Nog geen schaal: geef hieronder een lengte die je kent.</p>'}
+    <p>Staat op de foto de totale lengte van de lijn (bv. de meetlat van Google Earth of Geopunt)? Typ ze hier, dan zet de app de schaal daarop. Getallen <i>in</i> de foto leest de app niet zelf.</p>
+    <div class="row"><label>Totale lengte van de lijn (m)</label><input id="imTot" style="width:90px" placeholder="bv. 31,70"> <button class="prim" id="imOk">Schaal hierop zetten</button></div>
+    ${S.mailLengths.length ? '<div class="row"><span class="mute">Of de kortste zijde is:</span> ' + S.mailLengths.map(v => `<button data-ms="${v}">${fmt(v)} m</button>`).join(' ') + '</div>' : ''}
+    <p class="mute" style="font-size:12px">Een luchtfoto is nooit helemaal op schaal: reken op een paar procent verschil. Kijk de uiteinden na (tegen een muur of vrij).</p>
+    <button onclick="closeModal()">Sluiten</button>`);
+  const setCal = (a, b, v) => { const p = P(); p.cals = [{ a, b, m: v, auto: 'totaal' }]; p.preset = null; save(); refreshSide(); draw(); imageTraceInfo(); };
+  $('imOk').onclick = () => { const v = parseFloat(($('imTot').value || '').replace(',', '.')); if (!(v > 0)) return; const a = r.pts[0]; setCal(a, { x: a.x + totPx, y: a.y }, v); };
+  document.querySelectorAll('#modalCard [data-ms]').forEach(b => b.onclick = () => { const v = Number(b.dataset.ms); const segsP = []; for (let i = 0; i < m; i++) { const a = r.pts[i], c = r.pts[(i + 1) % n]; segsP.push({ a, b: c, L: Math.hypot(c.x - a.x, c.y - a.y) }); } const s0 = segsP.sort((x, y) => x.L - y.L)[0]; const p = P(); p.cals = [{ a: s0.a, b: s0.b, m: v, auto: 'korte zijde' }]; save(); refreshSide(); draw(); imageTraceInfo(); });
 }
 function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]); }
 function showMail() {
@@ -2398,7 +2509,7 @@ function help() {
   <ul><li>Online: <a href="https://cloudconvert.com/dwg-to-pdf" target="_blank" rel="noopener">CloudConvert DWG naar PDF</a>. Let op: het plan wordt dan naar een externe dienst gestuurd; doe dat niet bij vertrouwelijke plannen.</li>
   <li>Op je pc, gratis van Autodesk: <a href="https://www.autodesk.com/eu/products/dwg/viewers" target="_blank" rel="noopener">DWG TrueView</a> (Windows), afdrukken naar pdf. Kies afdrukken op schaal (bv. 1:100), dan kan je hier de schaal kiezen.</li>
   <li>Of vraag de architect om een pdf. Een pdf rechtstreeks uit het tekenprogramma is het beste: dan werkt snappen.</li></ul>
-  <p class="mute">Alles gebeurt in je eigen browser. Het plan wordt nergens naartoe gestuurd. EVO Dakplan Meter v1.8, gebouwd met PDF.js (Apache 2.0), pdf-lib (MIT) en msgreader (Apache 2.0).</p>
+  <p class="mute">Alles gebeurt in je eigen browser. Het plan wordt nergens naartoe gestuurd. EVO Dakplan Meter v1.8.1, gebouwd met PDF.js (Apache 2.0), pdf-lib (MIT) en msgreader (Apache 2.0).</p>
   <button class="prim" onclick="closeModal()">Sluiten</button>`);
 }
 
