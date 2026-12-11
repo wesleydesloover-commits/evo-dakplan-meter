@@ -3105,8 +3105,9 @@ function hekwerkGeom(t, sc) {
         if (sec.s1 < sec.s0) d = (sec.s0 + sec.s1) / 2;
         const q = at(d); const end = (k === 0 && j === 0 && isEndS) || (k === K - 1 && j === sec.n - 1 && isEndE);
         let dd = q.d, nn = q.nrm;
-        // neerklapbaar: aan een hoek staat de steun op een voet die 32° van de hoek weg draait (WV817010/011), zo raken de steunen elkaar niet
-        const cs = (k === 0 && j === 0 && /hoek/i.test(startT || '')) ? 1 : (k === K - 1 && j === sec.n - 1 && /hoek/i.test(pc.after || '')) ? -1 : 0;
+        // neerklapbaar: aan een BUITENhoek staat de steun op een voet die 32° van de hoek weg draait (WV817010/011), zo raken de steunen elkaar niet;
+        // aan een binnenhoek een gewone rechte voet (Wesley 2026-12-11), zelfde regel als de stuklijst
+        const cs = (k === 0 && j === 0 && startT === 'Buitenhoek') ? 1 : (k === K - 1 && j === sec.n - 1 && pc.after === 'Buitenhoek') ? -1 : 0;
         if (key === 'nk' && cs) { const c = Math.cos(32 * Math.PI / 180), sn = Math.sin(32 * Math.PI / 180) * cs; nn = { x: q.nrm.x * c + q.d.x * sn, y: q.nrm.y * c + q.d.y * sn }; dd = { x: q.d.x * c - q.nrm.x * sn, y: q.d.y * c - q.nrm.y * sn }; }
         out.posts.push({ p: q.p, d: dd, nrm: nn, blocks: end ? 3 : 2, W });
       }
