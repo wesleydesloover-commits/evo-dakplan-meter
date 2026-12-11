@@ -936,6 +936,77 @@ function findLadders(segs, u) {
   const res = []; for (const o of out) if (!res.some(q => Math.hypot(q.x - o.x, q.y - o.y) < o.r)) res.push(o);
   return res;
 }
+
+// Gemarkeerd tracé: een tekstlabel zoals "Inklapbare dakbeveiliging" of "valbeveiliging" naast een gekleurde (vaak gestreepte) lijn.
+// Die lijn is dan het hekwerk dat de klant vraagt. Geeft [{pts, closed, label, klap}] in plan-eenheden.
+// opts: { segs, sty, styles, texts:[{str, m, w, h}], u (plan-eenheden per meter) }
+// "valbeveiliging" alleen is te ruim (kan ook een lijnsysteem zijn, of een regel in de wijzigingslijst): niet als trefwoord
+const MARK_RE = /(in|neer|op)klapba|dakrandbeveilig|randbeveilig|leuningwerk|hekwerk|collectieve\s*bevei|garde.?corps/i;
+const MARK_TABLE_RE = /^(wijziging|revisie|index|datum|getekend|gezien|opdrachtgever|prijsvraag|update)/i;
+function markerTraces(opts) {
+  const { segs, sty, styles, texts, u } = opts; const out = [];
+  if (!texts || !texts.length || !segs || !segs.length) return out;
+  const sat = (c) => { const r = parseInt(c.slice(1, 3), 16), g = parseInt(c.slice(3, 5), 16), b = parseInt(c.slice(5, 7), 16); return Math.max(r, g, b) - Math.min(r, g, b); };
+  const colorOk = styles.map(st => st.kind === 's' && sat(st.color) >= 90);
+  // labels: tekst met het trefwoord, stukken van hetzelfde label (bv. "Inklapbare" + "dakbeveiliging") samen
+  const labels = [];
+  const pos = (t) => ({ x: t.m[4] + (t.w || 0) / 2, y: t.m[5] - (t.h || 0) / 2 });
+  texts.forEach(t => { if (!MARK_RE.test(t.str)) return; const { x, y } = pos(t);
+    // in een wijzigingslijst of titelblok: geen aanduiding op het plan
+    if (texts.some(o => MARK_TABLE_RE.test(o.str) && Math.hypot(pos(o).x - x, pos(o).y - y) < 25 * u)) return;
+    const near = labels.find(l => Math.hypot(l.x - x, l.y - y) < 3 * u); if (near) { near.str += ' ' + t.str; return; } labels.push({ x, y, str: t.str }); });
+  if (!labels.length) return out;
+  labels.forEach(l => { const extra = texts.filter(o => !MARK_RE.test(o.str) && Math.hypot(pos(o).x - l.x, pos(o).y - l.y) < 2.5 * u && o.str.length > 3 && !/^[\d.,+\-\s%m²]+$/.test(o.str)).map(o => o.str); if (extra.length) l.str += ' ' + extra.slice(0, 2).join(' '); });
+  const n = sty.length; const used = new Uint8Array(n);
+  const R = 12 * u; let gap = 1.2 * u;
+  for (const lb of labels) {
+    // dichtste gekleurde lijnstuk bij het label
+    let best = -1, bd = R;
+    for (let i = 0; i < n; i++) { if (!colorOk[sty[i]] || used[i]) continue;
+      const x1 = segs[4 * i], y1 = segs[4 * i + 1], x2 = segs[4 * i + 2], y2 = segs[4 * i + 3]; const dx = x2 - x1, dy = y2 - y1; const L2 = dx * dx + dy * dy || 1e-9;
+      const t = Math.max(0, Math.min(1, ((lb.x - x1) * dx + (lb.y - y1) * dy) / L2)); const d = Math.hypot(x1 + dx * t - lb.x, y1 + dy * t - lb.y)
+        + (L2 > 9 * u * u ? 6 * u : 0); // een streeplijn (korte stukjes) gaat voor op een doorlopende lijn in dezelfde kleur (bv. gebouwcontour)
+      if (d < bd) { bd = d; best = i; } }
+    if (best < 0) continue;
+    const st = sty[best];
+    // alle stukjes van die lijnsoort die eraan vast hangen (gaten van een streeplijn overbruggen)
+    const idx = []; for (let i = 0; i < n; i++) if (sty[i] === st && !used[i]) idx.push(i);
+    // opening tussen de streepjes meten rond het label: niet verder springen dan nodig (anders hangt een andere lijn in dezelfde kleur eraan)
+    { const cx = (segs[4 * best] + segs[4 * best + 2]) / 2, cy = (segs[4 * best + 1] + segs[4 * best + 3]) / 2;
+      const loc = idx.filter(i => Math.hypot(segs[4 * i] - cx, segs[4 * i + 1] - cy) < 4 * u).slice(0, 60); const gs = [];
+      for (const i of loc) { let m = Infinity; for (const j of loc) { if (j === i) continue; for (const [ax, ay] of [[segs[4 * i], segs[4 * i + 1]], [segs[4 * i + 2], segs[4 * i + 3]]]) for (const [bx, by] of [[segs[4 * j], segs[4 * j + 1]], [segs[4 * j + 2], segs[4 * j + 3]]]) m = Math.min(m, Math.hypot(ax - bx, ay - by)); } if (m < Infinity) gs.push(m); }
+      gs.sort((p, q) => p - q); const g0 = gs.length ? gs[Math.floor(gs.length * 0.75)] : 0.3 * u;
+      gap = Math.max(0.1 * u, Math.min(1.2 * u, 2.5 * g0 + 0.02 * u)); }
+    const inC = new Set([best]); const q = [best];
+    const ep = (i) => [[segs[4 * i], segs[4 * i + 1]], [segs[4 * i + 2], segs[4 * i + 3]]];
+    while (q.length) { const i = q.pop(); const E = ep(i);
+      for (const j of idx) { if (inC.has(j)) continue; const F = ep(j); let ok = false;
+        for (const a of E) { for (const b of F) if (Math.hypot(a[0] - b[0], a[1] - b[1]) <= gap) { ok = true; break; } if (ok) break; }
+        if (ok) { inC.add(j); q.push(j); } } }
+    // ketting maken: telkens het dichtste vrije eindpunt
+    const pool = [...inC]; pool.forEach(i => used[i] = 1);
+    const left = new Set(pool); let chain = [];
+    const take = (i, rev) => { left.delete(i); const E = ep(i); return rev ? [E[1], E[0]] : E; };
+    let cur = take(pool[0], false); chain = [cur[0], cur[1]];
+    const grow = (front) => { for (;;) { const tip = front ? chain[0] : chain[chain.length - 1]; let bj = -1, br = false, bdd = gap;
+        for (const j of left) { const F = ep(j); const d0 = Math.hypot(F[0][0] - tip[0], F[0][1] - tip[1]), d1 = Math.hypot(F[1][0] - tip[0], F[1][1] - tip[1]);
+          if (d0 < bdd) { bdd = d0; bj = j; br = false; } if (d1 < bdd) { bdd = d1; bj = j; br = true; } }
+        if (bj < 0) return; const E = take(bj, br);
+        if (front) chain.unshift(E[1], E[0]); else chain.push(E[0], E[1]); } };
+    grow(false); grow(true);
+    let pts = chain.map(p => ({ x: p[0], y: p[1] }));
+    // rondgaand: zodra de ketting terug bij het begin komt, afsluiten (dubbel getekende stukken niet nog eens)
+    { let run = 0; for (let k = 1; k < pts.length; k++) { run += Math.hypot(pts[k].x - pts[k - 1].x, pts[k].y - pts[k - 1].y);
+        if (run > 8 * gap && k < pts.length - 1 && Math.hypot(pts[k].x - pts[0].x, pts[k].y - pts[0].y) <= gap) { pts = pts.slice(0, k + 1); break; } } }
+    let L = 0; for (let k = 1; k < pts.length; k++) L += Math.hypot(pts[k].x - pts[k - 1].x, pts[k].y - pts[k - 1].y);
+    if (L < 3 * u) continue;
+    const closed = Math.hypot(pts[0].x - pts[pts.length - 1].x, pts[0].y - pts[pts.length - 1].y) <= gap * 1.5;
+    let poly = closed ? dpClosed(pts, 0.15 * u) : dpOpen(pts, 0.15 * u);
+    if (closed) poly = cleanPoly(poly, 0.3 * u, 0.1 * u);
+    out.push({ pts: poly, closed, label: lb.str, klap: /klap/i.test(lb.str), color: styles[st].color, len: L / u, labelAt: { x: lb.x, y: lb.y } });
+  }
+  return out;
+}
 </script>
 <script>// Rekenmotor stuklijst volgens de regels van de fabrikant (rekenregels_EVO.md).
 // RULES wordt bij het bouwen ingeplakt: regels, omschrijvingen en VERKOOPprijzen (nooit aankoopprijzen).
@@ -1399,6 +1470,7 @@ async function showPage(n) {
   else if (!scaleXY()) setHint('Geen schaal gevonden op het plan. Kies hiernaast de schaal die op het plan staat (bv. 1:100), of klik met Schaal op een maatgetal (bv. 2200).');
   else if (au && au.title && !(au.n >= 2)) setHint(`Schaal 1:${au.title[0]} uit het titelblok toegepast. Controleer met Meten (M) op een gekende maat.`);
   if (S.kind === 'img') { try { autoImageTrace(); } catch (e) { console.error(e); } }
+  if (S.kind === 'pdf' && scaleXY() && !P().traces.length) { try { useMarkers(); } catch (e) { console.error(e); } }
   if (S.kind === 'pdf' && scaleXY() && !P().traces.length) {
     setHint('Dakrand zoeken…'); await new Promise(r => setTimeout(r, 30));
     try { if (!autoFindRoof(true)) setHint('Het dak werd niet automatisch gevonden. Klik op Automatisch tracé en dan op een vrije plek op het dak.'); } catch (e) { console.error(e); }
@@ -2373,6 +2445,22 @@ function placeGate({ sx, sy }) {
   S.sel = h.ti; save(); refreshSide(); draw(); setHint('Poort geplaatst: het tracé is daar in 2 stukken gedeeld. Klik op de poort om ze weer weg te halen.');
 }
 // Dak zelf zoeken: grootste gesloten vlak dat niet het kader van het blad is
+// het plan zegt zelf waar het hekwerk moet komen: label ("Inklapbare dakbeveiliging", ...) naast een gekleurde lijn
+function useMarkers() {
+  const sc = scaleXY(); if (!sc) return false;
+  const mk = markerTraces({ segs: S.segs, sty: S.sty, styles: S.styles, texts: S.texts, u: 1 / sc.sx }); S.__mk = mk.map(m => ({ label: m.label, len: Math.round(m.len * 100) / 100, closed: m.closed, n: m.pts.length, c: m.color }));
+  if (!mk.length) return false;
+  mk.forEach(m => { newTrace(m.pts, m.closed); const t = P().traces[P().traces.length - 1]; t.marker = m.label; if (!m.closed) { t.start = t.end = 'Muur - zonder eindstuk'; } }); save(); refreshSide();
+  const klap = mk.some(m => m.klap); if (klap && calcOpts().typ !== 'Neerklapbaar') setCalcOpt('typ', 'Neerklapbaar');
+  const bb = [Infinity, Infinity, -Infinity, -Infinity]; mk.forEach(m => m.pts.forEach(p => { bb[0] = Math.min(bb[0], p.x); bb[1] = Math.min(bb[1], p.y); bb[2] = Math.max(bb[2], p.x); bb[3] = Math.max(bb[3], p.y); }));
+  zoomTo(bb); setMode('edit');
+  const lab = [...new Set(mk.map(m => '"' + m.label + '"'))].join(', ');
+  setHint(`Het plan duidt het hekwerk zelf aan: ${lab}. ${mk.length} tracé(s) op die lijn gelegd${klap ? ', systeem op Neerklapbaar gezet' : ''}. Kijk na of dit alles is; een ander dak erbij: Automatisch tracé en klik erop.`);
+  modal(`<h3>Hekwerk aangeduid op het plan</h3><p>Op dit plan staat ${lab} bij een gekleurde lijn. De app volgt die lijn in plaats van zelf een dakrand te zoeken.</p>
+    <ul>${mk.map((m, i) => `<li>Tracé ${i + 1}: ${fmt(m.len)} m, ${m.closed ? 'rondom' : 'open: de lijn stopt (bv. tegen een hogere muur), uiteinden "tegen muur", nakijken'}</li>`).join('')}</ul>
+    ${klap ? '<p><b>Neerklapbaar</b> gekozen omdat het label dat vraagt.</p>' : ''}<p class="mute" style="font-size:13px">Staat er nog hekwerk op het plan zonder aanduiding? Klik op Automatisch tracé en dan op dat dak.</p><button class="prim" onclick="closeModal()">OK</button>`);
+  return true;
+}
 function autoFindRoof(silent) { const r = autoFindRoof0(silent); if (r) setTimeout(checkRoofParts, 60); return r; }
 function autoFindRoof0(silent) {
   if (!S.W || S.kind !== 'pdf') return false;
@@ -2388,6 +2476,10 @@ function autoFindRoof0(silent) {
   cand.sort((a, b) => b.area - a.area);
   S.__cand = cand.slice(0, 5).map(b => ({ a: Math.round(b.area * m2), n: b.seeds.length, bb: b.bbox.map(v => Math.round(v)) }));
   if (!cand.length) { if (!silent) setHint('Geen dak gevonden. Klik op Automatisch tracé en dan op het dak.'); return false; }
+  // inplantingsplan / masterplan: de hele site hangt aan elkaar (veel vakken over bijna het hele blad); wat overblijft is
+  // dan een klein los vakje (vaak buiten de site). Niet gokken: de gebruiker klikt het dak aan.
+  const site = bl.filter(x => x.seeds.length >= 50 && !cand.includes(x)).sort((p, q) => q.area - p.area)[0];
+  if (site && cand[0].area < 0.02 * site.area) { S.__site = true; setMode('auto'); setHint('Dit lijkt een inplantingsplan met meerdere gebouwen: de app gokt niet welk dak. Klik met Automatisch tracé op het dak dat hekwerk krijgt (Shift+klik voor nog een dak).'); return false; }
   const b = cand[0]; S.__bld = b;
   // in het gebouw: het vak dat (met gaten gevuld) het grootste dakvlak geeft, maar geen ring rond het dak
   const top = b.seeds.slice().sort((p, q) => q.a - p.a).slice(0, 8).map(q => Object.assign({}, q, fb.fillInfo(q.k)));
