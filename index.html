@@ -100,6 +100,7 @@ table.sl tr.zero td{color:#c0c4cc}.sl-sum{display:flex;flex-wrap:wrap;gap:6px 18
     <button id="bFit" title="Hele plan tonen (F)">Passend</button>
     <button id="bSec" title="Snedeplan (doorsnede) of gevelplan erbij openen, naast het dakplan, om te zien welk dak hoger ligt. Meerdere bestanden mogen.">Snedeplan erbij</button>
     <input type="file" id="fSec" accept=".pdf,image/*" multiple hidden>
+    <button id="bManTop" title="Lengtes zelf intypen, per stuk, met of zonder plan">✎ Lengtes ingeven</button>
   </div>
   <div class="grp" id="modes">
     <button data-mode="pan" title="Verschuiven (H)">Hand</button>
@@ -1928,6 +1929,8 @@ function pieces(t, sc) {
       else if (vi.ang >= 1) cur.warn.push(vi.ang);
     }
   }
+  // lengte per stuk zelf ingegeven (Wesley 14/12): gaat voor op de gemeten lengte
+  if (t.ovr) out.forEach((pc, k) => { const v = t.ovr[k]; if (v > 0) { pc.meas = pc.len; pc.len = v; pc.ovr = true; } });
   // poortopening aftrekken: poort tussen 2 stukken = halve breedte aan elke kant, poort aan het uiteinde = volle breedte
   const gw = Math.max(0, Number(($('inGateW') || {}).value) || 0);
   if (gw > 0) out.forEach((pc, k) => {
@@ -3518,7 +3521,8 @@ function refreshSide() {
             <div class="mute" style="font-size:12px">De streepjes langs het tracé wijzen naar het dak. Hoek naar het dak toe = buitenhoek, van het dak weg = binnenhoek.</div>`;
       if (ps) {
         h += '<table><tr><th>Stuk</th><th class="num">Lengte</th><th>Na dit stuk</th></tr>';
-        ps.forEach((pc, k) => { h += `<tr><td>${k + 1}${pc.warn.length ? ` <span class="warn" title="${pc.warn.join(', ')}">⚠</span>` : ''}</td><td class="num"${pc.gross != null ? ` title="gemeten ${fmt(pc.gross)} m, min poortopening"` : ''}>${fmt(pc.len)} m${pc.gross != null ? ' <span class="mute">(-poort)</span>' : ''}</td><td>${pc.after}</td></tr>`; });
+        ps.forEach((pc, k) => { h += `<tr><td>${k + 1}${pc.warn.length ? ` <span class="warn" title="${pc.warn.join(', ')}">⚠</span>` : ''}</td><td class="num"${pc.gross != null ? ` title="${fmt(pc.gross)} m, min poortopening"` : ''}><span data-ovr="${k}" title="${pc.ovr ? `Zelf ingegeven (gemeten: ${fmt(pc.meas)} m). Klik om te wijzigen, leeg = terug naar gemeten.` : 'Klik om de lengte van dit stuk zelf in te geven'}" style="cursor:pointer;border-bottom:1px dashed #999${pc.ovr ? ';color:#c2410c;font-weight:bold' : ''}">${pc.ovr ? '✎ ' : ''}${fmt(pc.len)} m</span>${pc.gross != null ? ' <span class="mute">(-poort)</span>' : ''}${pc.ovr ? `<br><span class="mute" style="font-size:11px">gemeten ${fmt(pc.meas)}</span>` : ''}</td><td>${pc.after}</td></tr>`; });
+        h += '<tr><td colspan="3" class="mute" style="font-size:11px">Klopt een lengte niet? Klik erop en typ de juiste: die gaat voor op de meting.</td></tr>';
         h += '</table>';
         const ws = ps.flatMap(pc => pc.warn); if (ws.length) h += `<div class="warn" style="font-size:12px">⚠ ${[...new Set(ws)].join('; ')}</div>`;
       }
@@ -3535,6 +3539,10 @@ function refreshSide() {
       if (bd.querySelector('[data-act=out]')) { bd.querySelector('[data-act=out]').onclick = () => shiftTrace(t, 1); bd.querySelector('[data-act=in]').onclick = () => shiftTrace(t, -1); }
       bd.querySelector('[data-act=flip]').onclick = () => { t.side = -t.side; save(); refreshSide(); draw(); };
       bd.querySelector('[data-act=rev]').onclick = () => { reverseTrace(t); save(); refreshSide(); draw(); };
+      bd.querySelectorAll('[data-ovr]').forEach(sp => sp.onclick = (e) => { e.stopPropagation(); const k = Number(sp.dataset.ovr); const cur = t.ovr && t.ovr[k];
+        const inp = document.createElement('input'); inp.type = 'text'; inp.style.width = '70px'; inp.value = cur ? fmt(cur) : ''; inp.placeholder = sp.textContent.replace(/[✎\s]|m$/g, ''); sp.replaceWith(inp); inp.focus();
+        let done = false; const fin = (ok) => { if (done) return; done = true; if (ok) { const v = parseFloat(inp.value.replace(/\s/g, '').replace(',', '.')); t.ovr = t.ovr || {}; if (v > 0) t.ovr[k] = v; else delete t.ovr[k]; if (!Object.keys(t.ovr).length) delete t.ovr; save(); } refreshSide(); draw(); };
+        inp.onkeydown = (ev) => { if (ev.key === 'Enter') fin(true); else if (ev.key === 'Escape') fin(false); }; inp.onblur = () => fin(true); });
       bd.querySelector('[data-act=del]').onclick = () => removeTrace(ti);
     }
     box.appendChild(div);
@@ -3552,6 +3560,7 @@ function refreshSide() {
   const add = document.createElement('div'); add.className = 'row';
   add.innerHTML = '<button id="bManual">+ Lengtes met de hand ingeven</button><button id="bXls" title="Opmeting in Excel (kolommen DAK NR, omschrijving, L1 L2 L3 L4)">+ Excel-opmeting inlezen</button>';
   add.querySelector('#bManual').onclick = () => manualEditor(-1);
+  if ($('bManTop')) $('bManTop').onclick = () => manualEditor(-1);
   add.querySelector('#bXls').onclick = () => $('fXls').click();
   box.appendChild(add);
   // totaal over alle pagina's
@@ -3560,7 +3569,7 @@ function refreshSide() {
     let tot = 0, nst = 0, bu = 0, bi = 0, po = 0, ok = true;
     all.forEach(({ t, pn }) => { const sc2 = scaleFor(pn); const ps = sc2 ? pieces(t, sc2) : null; if (!ps) { ok = false; return; } ps.forEach(pc => { tot += pc.len; nst++; if (pc.after === 'Buitenhoek') bu++; if (pc.after === 'Binnenhoek') bi++; if (pc.after === 'Poortje') po++; if (pc.start === 'Poortje') po++; }); });
     tb.style.display = 'block';
-    tb.innerHTML = `<b>Totaal ${all.length} tracé(s)</b>: ${ok ? fmt(tot) + ' m' : '<span class="bad">schaal ontbreekt op een pagina</span>'}<br><span class="mute">${nst} stukken, ${bu} buitenhoeken, ${bi} binnenhoeken${po ? ', ' + po / 2 + ' poortje(s)' : ''}. Aantallen rekent de Excel.</span>`;
+    tb.innerHTML = `<b>Totaal ${all.length} tracé(s)</b>: ${ok ? fmt(tot) + ' m' : '<span class="bad">schaal ontbreekt op een pagina</span>'}<br><span class="mute">${nst} stukken, ${bu} buitenhoeken, ${bi} binnenhoeken${po ? ', ' + po / 2 + ' poortje(s)' : ''}. De aantallen staan in de Stuklijst.</span>`;
   } else tb.style.display = 'none';
 }
 function scaleFor(pn) { if (pn === 'hand') return { sx: 1, sy: 1, src: 'met de hand ingegeven' }; const keep = S.pageNum; S.pageNum = pn; const s = scaleXY(); S.pageNum = keep; return s; }
@@ -4127,6 +4136,7 @@ $('chkSym').checked = localStorage.getItem('evo-meter:sym') !== '0';
 function syncTyp() { const o = calcOpts(); $('selTyp').value = o.typ; $('selSec').value = o.nksec; $('rowSec').style.display = o.typ === 'Neerklapbaar' ? '' : 'none'; }
 function setCalcOpt(k, v) { const oo = calcOpts(); oo[k] = v; localStorage.setItem('evo-meter:calc', JSON.stringify(oo)); syncTyp(); draw(); }
 syncTyp();
+if ($('bManTop')) $('bManTop').onclick = () => manualEditor(-1);
 $('chkSym').onchange = () => { localStorage.setItem('evo-meter:sym', $('chkSym').checked ? '1' : '0'); draw(); };
 $('selTyp').onchange = () => setCalcOpt('typ', $('selTyp').value);
 $('selSec').onchange = () => setCalcOpt('nksec', $('selSec').value);
