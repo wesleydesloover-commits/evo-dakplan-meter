@@ -2011,12 +2011,9 @@ function click(e) {
 }
 // Lager dak: eigen tracé rond het aangeklikte dakvlak, zonder de stukken die tegen een hoger dak (bestaand tracé) liggen
 
-// ---- Dak in delen (gescheiden door een muur of lijn): vragen of ze even hoog liggen ----
-function pipPoly(q, poly) { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const A = poly[i], B = poly[j]; if ((A.y > q.y) !== (B.y > q.y) && q.x < (B.x - A.x) * (q.y - A.y) / (B.y - A.y) + A.x) c = !c; } return c; }
-function roofParts() {
-  const sc = scaleXY(); const A = S.auto; if (!sc || !A || !A.poly || S.kind !== 'pdf') return [];
-  const m2 = sc.sx * sc.sx; const tot = polyAP(A.poly).A * m2;
-  // enkel dubbele lijnen (muur, dakopstand) scheiden daken; enkele lijnen (rasterlijnen, afschot) niet
+// dubbele lijn (muur, dakopstand, acrotère: 2 evenwijdige lijnen op 8 tot 80 cm): zo staat een dakrand op de meeste plannen
+function dblMask() {
+  const sc = scaleXY(); if (!sc) return null;
   const u = 1 / sc.sx, sg = S.segs, okS = (i) => S.snapOn[S.sty[i]] && S.styles[S.sty[i]].kind === 's' && !(S.frame && S.frame[i]);
   const len = (i) => Math.max(Math.hypot(sg[4*i+2] - sg[4*i], sg[4*i+3] - sg[4*i+1]), S.chain ? S.chain[i] : 0);
   if (!S.__dbl) { const n = S.sty.length; const d = new Uint8Array(n);
@@ -2029,6 +2026,17 @@ function roofParts() {
         const t1 = (a1 - x1) * vx + (b1 - y1) * vy, t2 = (a2 - x1) * vx + (b2 - y1) * vy; const ov = Math.min(L, Math.max(t1, t2)) - Math.max(0, Math.min(t1, t2));
         if (ov >= 0.5 * Math.min(L, L2)) { d[i] = 1; break; } } }
     S.__dbl = d; }
+  return S.__dbl;
+}
+// ---- Dak in delen (gescheiden door een muur of lijn): vragen of ze even hoog liggen ----
+function pipPoly(q, poly) { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const A = poly[i], B = poly[j]; if ((A.y > q.y) !== (B.y > q.y) && q.x < (B.x - A.x) * (q.y - A.y) / (B.y - A.y) + A.x) c = !c; } return c; }
+function roofParts() {
+  const sc = scaleXY(); const A = S.auto; if (!sc || !A || !A.poly || S.kind !== 'pdf') return [];
+  const m2 = sc.sx * sc.sx; const tot = polyAP(A.poly).A * m2;
+  // enkel dubbele lijnen (muur, dakopstand) scheiden daken; enkele lijnen (rasterlijnen, afschot) niet
+  const u = 1 / sc.sx, sg = S.segs, okS = (i) => S.snapOn[S.sty[i]] && S.styles[S.sty[i]].kind === 's' && !(S.frame && S.frame[i]);
+  const len = (i) => Math.max(Math.hypot(sg[4*i+2] - sg[4*i], sg[4*i+3] - sg[4*i+1]), S.chain ? S.chain[i] : 0);
+  dblMask();
   const cell = Math.max(Math.max(S.W, S.H) / 1500, 0.08 / sc.sx);
   const fb = findBuildings({ chain: S.chain, close: Math.max(1, Math.ceil(0.35 / sc.sx / cell)), W: S.W, H: S.H, cell, segs: S.segs, sty: S.sty, minLen: 1.0 * u, minA: 1.5 * u * u, useStyle: (i) => okS(i) && S.__dbl[i] });
   const seeds = []; fb.blobs.forEach(bl => bl.seeds.forEach(q => seeds.push(Object.assign({}, q, { bid: bl.id }))));
@@ -2488,7 +2496,7 @@ function placeGate({ sx, sy }) {
 function useMarkers() {
   const sc = scaleXY(); if (!sc) return false;
   let mk = markerTraces({ segs: S.segs, sty: S.sty, styles: S.styles, texts: S.texts, u: 1 / sc.sx });
-  if (!mk.length && !window.__noMarkup) mk = markupTraces({ segs: S.segs, sty: S.sty, styles: S.styles, u: 1 / sc.sx }); S.__mk = mk.map(m => ({ label: m.label, len: Math.round(m.len * 100) / 100, closed: m.closed, n: m.pts.length, c: m.color }));
+  if (!mk.length && window.__markup) mk = markupTraces({ segs: S.segs, sty: S.sty, styles: S.styles, u: 1 / sc.sx }); S.__mk = mk.map(m => ({ label: m.label, len: Math.round(m.len * 100) / 100, closed: m.closed, n: m.pts.length, c: m.color }));
   if (!mk.length) return false;
   mk.forEach(m => { newTrace(m.pts, m.closed); const t = P().traces[P().traces.length - 1]; t.marker = m.label; if (!m.closed) { t.start = t.end = 'Muur - zonder eindstuk'; } }); save(); refreshSide();
   const klap = mk.some(m => m.klap); if (klap && calcOpts().typ !== 'Neerklapbaar') setCalcOpt('typ', 'Neerklapbaar');
@@ -2551,6 +2559,7 @@ function autoFindRoof0(silent) {
     S.auto = { seeds: [], ids: [], pre: Object.assign(fb.blobMask(b.id, 0, 0, ks), { cell, close: Math.max(3, Math.round(0.4 / sc.sx / cell)), open: Math.max(2, Math.round((window.__open || 0.6) / sc.sx / cell)) }) }; runAuto(null, 'blob');
     if (S.auto && S.auto.ids.length) { zoomTo(b.bbox); return true; }
   }
+  S.__dblPick = null;
   if (sd.F < 0.3 * b.area) {
     // dak is door lijnen in veel vakken verdeeld: alle grotere vakken van het gebouw samen nemen
     // dak is door lijnen in veel vakken verdeeld: de buitenrand van het hele gebouw nemen
@@ -2561,7 +2570,16 @@ function autoFindRoof0(silent) {
       const cx = (b.bbox[0] + b.bbox[2]) / 2, cy = (b.bbox[1] + b.bbox[3]) / 2;
       const bD = fbD.blobs.filter(x => x.seeds.length && x.bbox[0] <= cx && x.bbox[2] >= cx && x.bbox[1] <= cy && x.bbox[3] >= cy && x.area >= 0.7 * b.area).sort((p, q) => q.area - p.area)[0];
       if (bD) { fbU = fbD; bU = bD; } }
-    S.auto = { seeds: [], ids: [], noDim: fbU !== fb ? dm : null, pre: Object.assign(fbU.blobMask(bU.id, 0, 0), { cell, open: Math.max(2, Math.round((window.__open || 0.6) / sc.sx / cell)) }) }; runAuto(null, 'blob');
+    // dakrand = dubbele lijn (Wesley 2026-12-14): enkel dubbele lijnen gebruiken; losse maatlijnen en rasterlijnen vallen dan weg
+    { const dbl = dblMask(); if (dbl) { const fb2 = findBuildings({ chain: S.chain, close: Math.max(1, Math.ceil(0.35 / sc.sx / cell)), W: S.W, H: S.H, cell, segs: S.segs, sty: S.sty, minLen: 1.0 * u, minA: 1.5 * u * u, useStyle: (i) => S.snapOn[S.sty[i]] && S.styles[S.sty[i]].kind === 's' && !(S.frame && S.frame[i]) && dbl[i] && !(dm && dm[i]) });
+      const cx = (b.bbox[0] + b.bbox[2]) / 2, cy = (b.bbox[1] + b.bbox[3]) / 2;
+      const b2 = fb2.blobs.filter(x => x.bbox[0] <= cx && x.bbox[2] >= cx && x.bbox[1] <= cy && x.bbox[3] >= cy && x.area >= 0.5 * b.area && x.area < 0.98 * bU.area).sort((p, q) => q.area - p.area)[0];
+      S.__dblPick = b2 ? Math.round(b2.area * m2) + ' / ' + Math.round(bU.area * m2) : 'geen';
+      if (b2) { fbU = fb2; bU = b2; } } }
+    // bij de dubbele lijn: kleine uitsteeksels (asbolletjes, maatstreepjes in paren) tot 1,5 m breed wegnemen
+    const openM = S.__dblPick && S.__dblPick !== 'geen' ? (window.__openD || 1.5) : (window.__open || 0.6);
+    S.auto = { seeds: [], ids: [], noDim: fbU !== fb ? dm : null, pre: Object.assign(fbU.blobMask(bU.id, 0, 0), { cell, open: Math.max(2, Math.round(openM / sc.sx / cell)) }) }; runAuto(null, 'blob');
+    if (S.__dblPick && S.__dblPick !== 'geen') { const t = P().traces[P().traces.length - 1]; if (t && t.pts.length > 4) { const q = squareJogs(t.pts, t.closed, 1.0 * u); if (q.length !== t.pts.length) { t.pts = q; t.vt = {}; save(); refreshSide(); draw(); } } }
   } else runAuto({ x: sd.x, y: sd.y }, 'new');
   const ids = S.auto ? S.auto.ids.length : 0; if (!ids) return false;
   zoomTo(b.bbox);
