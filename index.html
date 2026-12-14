@@ -1354,7 +1354,7 @@ function calcStuklijst(rows, o, RU) {
   const total = Math.round(priced.reduce((s, i) => s + (i.tot || 0), 0) * 100) / 100;
   const noPrice = priced.filter(i => i.pr == null).map(i => i.art);
   if (o.norm === 'EN 13374 A' && !ZD) warn.push('EN 13374 A is enkel uitgewerkt voor vrijstaand: hier wordt volgens 14122-3 gerekend.');
-  if (o.sys === 'Opbouw' && o.plint !== 'Ja') warn.push('Plint is verplicht bij opbouw aan de buitenkant.');
+  if (o.sys === 'Opbouw' && o.plint !== 'Ja') warn.push('Plint staat niet in de stuklijst (altijd optie). Volgens de fiche is ze verplicht bij opbouw aan de buitenkant: bied ze als optie aan.');
   if (ty === 'Neerklapbaar') warn.push('Neerklapbaar (fiche Delta Plus): bij montage en bij het neerklappen is een veiligheidslijn van Delta Plus verplicht; plaatsen volgens de werktekening van Delta Plus.');
   if (ty === 'Neerklapbaar' && S.NKjoints) warn.push(`Neerklapbaar: ${S.NKjoints} onderbreking(en) tussen secties (max. ${secMax} m per sectie).`);
   if (S.Poortjes > 0 && o.poort === 'Geen') warn.push('Er staat een poort op het plan, maar bij Poort is "Geen" gekozen: kies het type poort.');
@@ -1623,6 +1623,7 @@ function dimLines(spans) {
   return out;
 }
 async function openFile(file) {
+  resetOptionChoices();
   S.lastZoom = null;
   if (/\.(msg|eml)$/i.test(file.name)) { await openMail(file); return; }
   S.file = file; S.fileName = file.name; S.fileSize = file.size;
@@ -2526,10 +2527,13 @@ const CALC_OPTS = [
   ['sys', 'Systeem', () => RULES.SYS], ['typ', 'Stijltype', () => ['Recht', 'Hellend', 'Neerklapbaar']], ['norm', 'Norm', () => ['EN ISO 14122-3', 'EN 13374 A']],
   ['stijl', 'Stijl (leeg = standaard)', () => [''].concat(Object.keys(RULES.names).filter(k => /^WV820\d/.test(k) && k.length > 8 && !k.endsWith('L') && !k.includes('PORT')).sort())],
   ['poot', 'Steunpoot (vrijstaand)', () => ['Automatisch', 'WV817002', 'WV817003', 'WV817010', 'WV817011']], ['blok', 'Contragewicht (vrijstaand)', () => ['WV817000', 'WV817100']],
-  ['plint', 'Plint', () => ['Nee', 'Ja']], ['hoek', 'Hoeken', () => ['Kunststof', 'Aluminium']], ['afw', 'Afwerking', () => ['Onbewerkt', 'Gepoedercoat']],
+  ['plint', 'Plint (optie)', () => ['Nee', 'Ja']], ['hoek', 'Hoeken', () => ['Kunststof', 'Aluminium']], ['afw', 'Afwerking', () => ['Onbewerkt', 'Gepoedercoat']],
   ['traject', 'Alle tracés = één traject (restanten hergebruiken)', () => ['Nee', 'Ja']], ['poort', 'Poort (optie)', () => ['Geen', 'Poort 580 mm', 'Poort 1100 mm']], ['nksec', 'Sectie neerklapbaar', () => ['12 m (1 persoon)', '21 m (2 personen)']],
   ['kit', 'Afdichting voetstuk (vlakke, plaat)', () => ['Nee', 'Ja']], ['kopp', 'Koppelbegrenzer (steeldeck)', () => ['Nee', 'Ja']],
 ];
+// Wesley 14/12: plint en poort zijn altijd een optie. Bij elk nieuw plan (en bij het opstarten) terug op Nee/Geen, ook als ze vorige keer aan stonden.
+function resetOptionChoices() { try { const o = JSON.parse(localStorage.getItem('evo-meter:calc') || '{}'); if (o.plint === 'Ja' || (o.poort && o.poort !== 'Geen')) { o.plint = 'Nee'; o.poort = 'Geen'; localStorage.setItem('evo-meter:calc', JSON.stringify(o)); } } catch (e) {} }
+resetOptionChoices();
 function calcOpts() { let o = {}; try { o = JSON.parse(localStorage.getItem('evo-meter:calc') || '{}'); } catch (e) {} return { ...CALC_DEFAULTS, ...o }; }
 function calcRows(pred) {
   const rows = []; const issues = [];
