@@ -49,9 +49,10 @@ td.num{text-align:right;font-variant-numeric:tabular-nums}
 footer{grid-column:1/3;display:flex;gap:16px;padding:4px 10px;background:var(--panel);border-top:1px solid var(--line);color:var(--mute);font-size:12px;white-space:nowrap;overflow:hidden}
 footer #hint{color:var(--ink)}
 #banner{position:absolute;left:12px;top:12px;right:12px;background:#fff;border:1px solid var(--line);border-radius:8px;padding:10px;display:none;box-shadow:0 4px 18px rgba(0,0,0,.18);z-index:5}
-#modal{position:fixed;inset:0;background:rgba(0,0,0,.35);display:none;align-items:center;justify-content:center;z-index:20}
-#modal .card{background:#fff;border-radius:10px;padding:16px;min-width:340px;max-width:min(1000px,94vw);max-height:85vh;overflow:auto;box-shadow:0 10px 40px rgba(0,0,0,.3)}
-#modal h3{margin:0 0 8px;font-size:15px}
+#modal{position:fixed;inset:0;background:transparent;display:none;z-index:20;pointer-events:none}
+#modal .card{position:absolute;pointer-events:auto;background:#fff;border-radius:10px;padding:16px;min-width:340px;max-width:min(820px,94vw);max-height:85vh;overflow:auto;box-shadow:0 10px 40px rgba(0,0,0,.35);border:1px solid #cbd5e1}
+#modal h3{margin:-16px -16px 8px;padding:10px 16px;font-size:15px;cursor:move;background:#f1f5f9;border-radius:10px 10px 0 0;user-select:none}
+#modal h3::after{content:'  ⠿ verslepen';font-weight:normal;font-size:11px;color:#94a3b8}
 #modal textarea{width:100%;height:220px;font:12px/1.3 ui-monospace,Consolas,monospace}
 #modal input[type=text]{width:100%;padding:6px;font-size:14px}
 .kbd{font:11px ui-monospace,Consolas,monospace;border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:0 4px;background:#fafafa}
@@ -1533,6 +1534,7 @@ function dimLines(spans) {
   return out;
 }
 async function openFile(file) {
+  S.lastZoom = null;
   if (/\.(msg|eml)$/i.test(file.name)) { await openMail(file); return; }
   S.file = file; S.fileName = file.name; S.fileSize = file.size;
   S.pages = {}; S.autoByPage = {}; S.dimByPage = {}; S.skipByPage = {}; S.sel = -1; S.draft = null; S.cal = null; S.meas = null; S.pageNum = 1;
@@ -1861,7 +1863,7 @@ function resize() {
   for (const c of [ov]) { c.width = Math.round(r.width * S.dpr); c.height = Math.round(r.height * S.dpr); c.style.width = r.width + 'px'; c.style.height = r.height + 'px'; }
   applyView();
 }
-function fit() {
+function fit() { S.lastZoom = null;
   const r = stage.getBoundingClientRect(); if (!S.W) return;
   const z = Math.min(r.width / S.W, r.height / S.H) * 0.96;
   S.view = { z, ox: (r.width - S.W * z) / 2, oy: (r.height - S.H * z) / 2 };
@@ -2033,7 +2035,7 @@ window.addEventListener('mousemove', e => {
   if (down) {
     if (Math.hypot(sx - down.sx, sy - down.sy) > 4) down.moved = true;
     if (S.drag && down.moved) { const p = snapped(e); const t = P().traces[S.drag.ti]; t.pts[S.drag.vi] = { x: p.x, y: p.y }; S.mouse = p; draw(); return; }
-    if (down.moved && (down.panning || down.btn === 0 || down.btn === 2)) {
+    if (down.moved && (down.panning || down.btn === 0 || down.btn === 2)) { S.lastZoom = null;
       S.view.ox = down.ox + (sx - down.sx); S.view.oy = down.oy + (sy - down.sy); stage.style.cursor = 'grabbing'; applyView(); return;
     }
   }
@@ -2060,7 +2062,7 @@ stage.addEventListener('dblclick', e => {
   if (S.mode === 'edit') { insertVertexAt(evPos(e)); }
 });
 stage.addEventListener('wheel', e => {
-  if (!S.W) return; e.preventDefault();
+  if (!S.W) return; e.preventDefault(); S.lastZoom = null;
   const { sx, sy } = evPos(e); const k = Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : 0.0015));
   const z = Math.max(0.02, Math.min(80, S.view.z * k)); const w = S2W(sx, sy);
   S.view.z = z; S.view.ox = sx - w.x * z; S.view.oy = sy - w.y * z; applyView();
@@ -2162,7 +2164,7 @@ function roofParts() {
 }
 
 function checkRoofParts() {
-  if ($('modal').style.display === 'flex') { setTimeout(checkRoofParts, 500); return; }
+  if ($('modal').style.display === 'block') { setTimeout(checkRoofParts, 500); return; }
   const parts = roofParts(); if (parts.length < 2 || parts.length > 6) return;
   const sc0 = scaleXY(); const m2 = sc0.sx * sc0.sx; if (parts.reduce((t, q) => t + q.a * m2, 0) < 0.6 * polyAP(S.auto.poly).A * m2) return; // delen maken het dak niet uit: niet vragen
   const sc = scaleXY(); const { fb, cell } = S.__pfb; const u = 1 / sc.sx;
@@ -2387,7 +2389,7 @@ function finishDraft(close) {
 function traceHint() { return 'Klik het volgende punt. Shift = haaks. Backspace = punt terug. Enter of dubbelklik = einde. Klik op het eerste punt = gesloten tracé. Esc = annuleren.'; }
 window.addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA') return;
-  if ($('modal').style.display === 'flex') return;
+  if ($('modal').style.display === 'block') return;
   if ($('tour').style.display === 'flex') { if (e.key === 'Escape') $('tour').style.display = 'none'; return; }
   if (e.code === 'Space') { spaceDown = true; e.preventDefault(); return; }
   const k = e.key.toLowerCase();
@@ -2858,7 +2860,7 @@ function fillCover(fbf, blob, color, cell) {
     const q = 4 * (y * cw + x); n++; if (Math.abs(S.lowPx[q] - R) + Math.abs(S.lowPx[q + 1] - G) + Math.abs(S.lowPx[q + 2] - B) < 90) hit++; }
   return n ? hit / n : 1;
 }
-function zoomTo(bb) { const r = stage.getBoundingClientRect(); const w = bb[2] - bb[0], h = bb[3] - bb[1]; const z = Math.min(r.width / (w * 1.25), r.height / (h * 1.25)); S.view.z = z; S.view.ox = r.width / 2 - (bb[0] + w / 2) * z; S.view.oy = r.height / 2 - (bb[1] + h / 2) * z; applyView(); }
+function zoomTo(bb) { S.lastZoom = bb; const f = freeRect(); const w = bb[2] - bb[0], h = bb[3] - bb[1]; const z = Math.min(f.w / (w * 1.25), f.h / (h * 1.25)); S.view.z = z; S.view.ox = f.x + f.w / 2 - (bb[0] + w / 2) * z; S.view.oy = f.y + f.h / 2 - (bb[1] + h / 2) * z; applyView(); }
 function runAuto(w, how) {
   if (!S.W) return;
   // how: 'new' = nieuw voorstel, 'add' = vlak toevoegen (Shift), 'redo' = opnieuw met dezelfde klikpunten
@@ -2934,8 +2936,8 @@ function askObstacles() {
     ${ob.map((o, k) => `<tr data-o="${k}"><td>${k + 1}</td><td>${o.kind === 'notch' ? `Tegen de rand, ${fmt(o.w, 1)} m breed` : 'Binnen de strook van de voeten'}</td>
       <td><label><input type="radio" name="ob${k}" value="stop" ${o.stop ? 'checked' : ''}> Stoppen</label> &nbsp; <label><input type="radio" name="ob${k}" value="rond" ${o.stop ? '' : 'checked'}> ${o.kind === 'notch' ? 'Eromheen' : 'Doorlopen'}</label> &nbsp; <a href="#" data-z="${k}" style="font-size:12px">toon</a></td></tr>`).join('')}</table>
     <div class="row" style="margin-top:10px"><button class="prim" id="obOk">Toepassen</button><button onclick="closeModal()">Later</button></div>`);
-  document.querySelectorAll('#modalCard tr[data-o]').forEach(tr => { tr.onmouseenter = () => { S.hlObst = ob[Number(tr.dataset.o)].at; draw(); }; tr.onmouseleave = () => { S.hlObst = null; draw(); }; });
-  document.querySelectorAll('#modalCard a[data-z]').forEach(l => l.onclick = (e) => { e.preventDefault(); const at = ob[Number(l.dataset.z)].at; const m = 8 * A.u; zoomTo([at.x - m, at.y - m, at.x + m, at.y + m]); S.hlObst = at; draw(); });
+  document.querySelectorAll('#modalCard tr[data-o]').forEach(tr => { tr.onmouseenter = () => { S.hlObst = ob[Number(tr.dataset.o)].at; draw(); }; tr.onmouseleave = () => { S.hlObst = S.hlKeep || null; draw(); }; });
+  document.querySelectorAll('#modalCard a[data-z]').forEach(l => l.onclick = (e) => { e.preventDefault(); const at = ob[Number(l.dataset.z)].at; const m = 8 * A.u; zoomTo([at.x - m, at.y - m, at.x + m, at.y + m]); S.hlObst = S.hlKeep = at; draw(); });
   $('obOk').onclick = () => {
     ob.forEach((o, k) => { const v = document.querySelector(`input[name=ob${k}]:checked`).value; const set = o.kind === 'notch' ? A.skipNotch : A.skipObst; if (v === 'stop') set.delete(o.key); else set.add(o.key); });
     closeModal(); buildAuto(); setHint(autoMsg());
@@ -3820,8 +3822,22 @@ function loadProject(data) {
 }
 
 // ---------- modaal en hulp ----------
-function modal(html) { $('modalCard').innerHTML = html; $('modal').style.display = 'flex'; }
-function closeModal() { $('modal').style.display = 'none'; if (S.hlPoly || S.hlPolys) { S.hlPoly = null; S.hlPolys = null; draw(); } }
+// Popups zweven boven het plan en zijn versleepbaar (aan de titelbalk); het plan blijft bruikbaar (zoomen, verschuiven).
+function modal(html) { const c = $('modalCard'); c.innerHTML = html; $('modal').style.display = 'block'; placeModal(); if (S.lastZoom) zoomTo(S.lastZoom); // wat getoond werd, naast de popup leggen
+  const h = c.querySelector('h3'); if (h) h.onmousedown = (e) => { e.preventDefault(); const r = c.getBoundingClientRect(); const dx = e.clientX - r.left, dy = e.clientY - r.top;
+    const mv = (ev) => { S.modalPos = { x: ev.clientX - dx, y: ev.clientY - dy }; placeModal(); }; const up = () => { window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up); };
+    window.addEventListener('mousemove', mv); window.addEventListener('mouseup', up); }; }
+function placeModal() { const c = $('modalCard'); const w = c.offsetWidth, h = c.offsetHeight; const W = window.innerWidth, H = window.innerHeight;
+  const p = S.modalPos || { x: (W - w) / 2, y: 70 }; c.style.left = Math.max(0, Math.min(W - Math.min(w, 120), p.x)) + 'px'; c.style.top = Math.max(0, Math.min(H - 40, p.y)) + 'px'; }
+// vrij stuk van het plan naast de popup (om iets te tonen zonder dat de popup erop ligt)
+function freeRect() { const r = stage.getBoundingClientRect(); const full = { x: 0, y: 0, w: r.width, h: r.height }; if ($('modal').style.display !== 'block') return full;
+  const c = $('modalCard').getBoundingClientRect(); const L = c.left - r.left, R = c.right - r.left, T = c.top - r.top, B = c.bottom - r.top;
+  if (R <= 0 || L >= r.width || B <= 0 || T >= r.height) return full;
+  const opts = [{ x: 0, y: 0, w: L, h: r.height }, { x: R, y: 0, w: r.width - R, h: r.height }, { x: 0, y: 0, w: r.width, h: T }, { x: 0, y: B, w: r.width, h: r.height - B }].filter(o => o.w > 150 && o.h > 150);
+  if (!opts.length) { // popup bedekt bijna alles: naar de rechterkant schuiven
+    S.modalPos = { x: window.innerWidth - c.width - 10, y: c.top }; placeModal(); return freeRect.depth ? full : (freeRect.depth = 1, (() => { const f = freeRect(); freeRect.depth = 0; return f; })()); }
+  return opts.sort((a, b) => b.w * b.h - a.w * a.h)[0]; }
+function closeModal() { $('modal').style.display = 'none'; if (S.hlKeep) { S.hlKeep = null; S.hlObst = null; draw(); } if (S.hlPoly || S.hlPolys) { S.hlPoly = null; S.hlPolys = null; draw(); } }
 window.closeModal = closeModal;
 $('modal').addEventListener('mousedown', e => { if (e.target === $('modal')) closeModal(); });
 function help() {
