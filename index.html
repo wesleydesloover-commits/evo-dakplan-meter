@@ -103,6 +103,7 @@ table.sl tr.zero td{color:#c0c4cc}.sl-sum{display:flex;flex-wrap:wrap;gap:6px 18
     <button data-mode="pan" title="Verschuiven (H)">Hand</button>
     <button data-mode="cal" title="Schaal instellen op een gekende maat: klik op een maatgetal (K)">Schaal</button>
     <button data-mode="auto" class="auto" title="Klik op het dakvlak: de app stelt het tracé langs de dakrand voor (A)">Automatisch tracé</button>
+    <button id="bAlt" title="Het voorstel ligt rond het verkeerde vak (bv. een snede of detail): de app zoekt een ander dak en slaat dit vak over">↻ Ander voorstel</button>
     <button data-mode="lower" id="bLower" title="Klik op een lager dak naast het hoogste dak: het krijgt een eigen tracé, de kant tegen het hogere dak blijft weg">Lager dak erbij</button>
     <button data-mode="trace" title="Zelf het tracé aanklikken, punt per punt (T)">Zelf klikken</button>
     <button data-mode="follow" title="Klik op een lijn: de app volgt de aaneengesloten lijn van dezelfde kleur en dikte (V)">Volg lijn</button>
@@ -1432,7 +1433,7 @@ function dimLines(spans) {
 async function openFile(file) {
   if (/\.(msg|eml)$/i.test(file.name)) { await openMail(file); return; }
   S.file = file; S.fileName = file.name; S.fileSize = file.size;
-  S.pages = {}; S.autoByPage = {}; S.dimByPage = {}; S.sel = -1; S.draft = null; S.cal = null; S.meas = null; S.pageNum = 1;
+  S.pages = {}; S.autoByPage = {}; S.dimByPage = {}; S.skipByPage = {}; S.sel = -1; S.draft = null; S.cal = null; S.meas = null; S.pageNum = 1;
   const isPdf = /pdf$/i.test(file.type) || /\.pdf$/i.test(file.name);
   setHint('Plan laden…');
   if (isPdf) {
@@ -2289,7 +2290,7 @@ window.addEventListener('keyup', e => { if (e.code === 'Space') spaceDown = fals
 function setMode(m, keepDraft) {
   if (m !== S.mode) S.auto = null;
   S.mode = m; if (!keepDraft) S.draft = null; S.cal = null; S.meas = null; S.hoverSeg = null;
-  document.querySelectorAll('#modes button').forEach(b => b.classList.toggle('on', b.dataset.mode === m));
+  document.querySelectorAll('#modes button[data-mode]').forEach(b => b.classList.toggle('on', b.dataset.mode === m));
   stage.style.cursor = m === 'pan' ? 'grab' : 'crosshair';
   setHint(modeHint()); draw();
 }
@@ -2509,7 +2510,16 @@ function useMarkers() {
     ${klap ? '<p><b>Neerklapbaar</b> gekozen omdat het label dat vraagt.</p>' : ''}<p class="mute" style="font-size:13px">Staat er nog hekwerk op het plan zonder aanduiding? Klik op Automatisch tracé en dan op dat dak.</p><button class="prim" onclick="closeModal()">OK</button>`);
   return true;
 }
-function autoFindRoof(silent) { const r = autoFindRoof0(silent); if (r) setTimeout(checkRoofParts, 60); return r; }
+function autoFindRoof(silent) { const r = autoFindRoof0(silent); if (r) { setTimeout(checkRoofParts, 60); setTimeout(sheetEdgeNote, 80); } return r; }
+// deelplan: een zijde van het tracé ligt tegen de rand van het blad, het dak loopt daar wellicht door op een ander plan
+function sheetEdgeNote() {
+  const sc = scaleXY(); const ids = (S.auto && S.auto.ids) || []; if (!sc) return;
+  const near = (v, lim) => v < lim * 0.04 || v > lim * 0.96; const sides = [];
+  P().traces.filter(t => ids.includes(t.id)).forEach(t => { const n = t.pts.length; for (let i = 0; i < (t.closed ? n : n - 1); i++) { const a = t.pts[i], b = t.pts[(i + 1) % n];
+    const L = Math.hypot(b.x - a.x, b.y - a.y); if (L < 0.3 * Math.min(S.W, S.H)) continue;
+    if ((Math.abs(a.y - b.y) < 0.02 * L && near(a.y, S.H) && near(b.y, S.H)) || (Math.abs(a.x - b.x) < 0.02 * L && near(a.x, S.W) && near(b.x, S.W))) sides.push(fmt(L * sc.sx) + ' m'); } });
+  if (sides.length) setHint(`Let op: ${sides.join(' en ')} ligt tegen de rand van het blad. Is dit een deelplan (bv. tussen 2 assen), dan loopt het dak daar door en hoort er geen hekwerk: knip dat stuk weg met ✂ Stuk wegknippen.`);
+}
 function autoFindRoof0(silent) {
   if (!S.W || S.kind !== 'pdf') return false;
   const sc = scaleXY(); if (!sc) return false;
@@ -2519,8 +2529,13 @@ function autoFindRoof0(silent) {
   S.__blobs = bl.slice().sort((a, b) => b.area - a.area).slice(0, 5).map(b => ({ a: Math.round(b.area * m2), n: b.seeds.length, bb: b.bbox.map(v => Math.round(v)) }));
   const cand = bl.filter(b => b.seeds.length && b.area * m2 > 50 && !((b.bbox[2] - b.bbox[0]) > S.W * 0.8 && (b.bbox[3] - b.bbox[1]) > S.H * 0.8) && Math.min(b.bbox[2] - b.bbox[0], b.bbox[3] - b.bbox[1]) * sc.sx > 4);
   // titelblok: hoekvak tegen de rand van het blad (rechtsonder of zo), geen dak
-  const corner = (b) => { const gx = Math.min(b.bbox[0], S.W - b.bbox[2]) < S.W * 0.03, gy = Math.min(b.bbox[1], S.H - b.bbox[3]) < S.H * 0.03; return gx && gy; };
+  const corner = (b) => { const gx = Math.min(b.bbox[0], S.W - b.bbox[2]) < S.W * 0.03, gy = Math.min(b.bbox[1], S.H - b.bbox[3]) < S.H * 0.03;
+    // een titelblok is klein; een groot vak tegen de rand is een dak dat buiten het blad doorloopt (deelplan), geen titelblok
+    return gx && gy && (b.bbox[2] - b.bbox[0]) * (b.bbox[3] - b.bbox[1]) < 0.25 * S.W * S.H; };
   for (let k = cand.length - 1; k >= 0; k--) if (corner(cand[k])) cand.splice(k, 1);
+  // "Ander voorstel": vakken die de gebruiker al afkeurde overslaan
+  const skip = (S.skipByPage || {})[S.pageNum] || [];
+  for (let k = cand.length - 1; k >= 0; k--) if (skip.some(q => q.every((v, i) => Math.abs(v - cand[k].bbox[i]) < 3))) cand.splice(k, 1);
   cand.sort((a, b) => b.area - a.area);
   S.__cand = cand.slice(0, 5).map(b => ({ a: Math.round(b.area * m2), n: b.seeds.length, bb: b.bbox.map(v => Math.round(v)) }));
   if (!cand.length) { if (!silent) setHint('Geen dak gevonden. Klik op Automatisch tracé en dan op het dak.'); return false; }
@@ -3515,13 +3530,22 @@ $('secBody').addEventListener('wheel', e => { if (!e.ctrlKey) return; e.preventD
   window.addEventListener('mousemove', e => { if (!d) return; const P2 = $('secPanel'); P2.style.left = Math.max(0, e.clientX - d.x) + 'px'; P2.style.top = Math.max(0, e.clientY - d.y) + 'px'; P2.style.right = 'auto'; P2.style.bottom = 'auto'; });
   window.addEventListener('mouseup', () => { d = null; }); })();
 $('bOpen').onclick = () => $('fOpen').click();
+$('bAlt').onclick = () => {
+  if (S.kind !== 'pdf' || !scaleXY()) { setHint('Ander voorstel werkt op een pdf-plan met schaal.'); return; }
+  const p = P(); const ids = (S.auto && S.auto.ids) || [];
+  if (S.__bld && ids.length) { S.skipByPage = S.skipByPage || {}; (S.skipByPage[S.pageNum] = S.skipByPage[S.pageNum] || []).push(S.__bld.bbox.slice()); }
+  p.traces = p.traces.filter(t => !ids.includes(t.id)); S.auto = null; S.sel = -1; save(); refreshSide(); draw();
+  const n = (S.skipByPage[S.pageNum] || []).length;
+  if (!autoFindRoof(true)) setHint(`Geen ander dak meer gevonden (${n} vak(ken) overgeslagen). Klik met Automatisch tracé zelf op het dak.`);
+  else setHint(`Ander voorstel: ${n} vak(ken) overgeslagen. Nog steeds fout? Klik nog eens op Ander voorstel, of met Automatisch tracé op het dak.`);
+};
 $('bMail').onclick = showMail;
 function openMany(fs) { fs = [...fs]; const xl = fs.filter(f => /\.xlsx$/i.test(f.name)); fs = fs.filter(f => !/\.xlsx$/i.test(f.name)); if (xl.length) importExcel(xl[0]).catch(err => fail(err)); if (!fs.length) return; openFile(fs[0]).then(() => { if (fs.length > 1) return addSections(fs.slice(1)); }).catch(err => fail(err)); }
 $('fOpen').onchange = (e) => { openMany(e.target.files); e.target.value = ''; };
 $('fXls').onchange = (e) => { const f = e.target.files[0]; if (f) importExcel(f).catch(err => fail(err)); e.target.value = ''; };
 $('selPage').onchange = (e) => showPage(Number(e.target.value));
 $('bFit').onclick = fit;
-document.querySelectorAll('#modes button').forEach(b => b.onclick = () => setMode(b.dataset.mode));
+document.querySelectorAll('#modes button[data-mode]').forEach(b => b.onclick = () => setMode(b.dataset.mode));
 
 $('bPdf').onclick = () => exportPdf().catch(err => fail(err));
 $('bSave').onclick = () => download(new Blob([JSON.stringify(projectJson(), null, 1)], { type: 'application/json' }), baseName() + '_opmeting.json');
