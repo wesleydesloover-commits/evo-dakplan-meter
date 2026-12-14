@@ -1902,7 +1902,7 @@ function vertexInfo(t, i, sc) {
 }
 function pieces(t, sc) {
   // geeft stukken [{len, start, after, idx:[i0..i1], warn}] of null zonder schaal
-  if (t.manual) return t.rows.map((r, k) => ({ len: r.len, start: k === 0 ? t.start : null, after: r.after, from: 0, to: 0, warn: [] }));
+  if (t.manual) return t.rows.map((r, k) => { const lastCorner = k === t.rows.length - 1 && (r.after === 'Buitenhoek' || r.after === 'Binnenhoek'); return { len: r.len, start: k === 0 ? t.start : null, after: lastCorner ? 'Vrij uiteinde' : r.after, from: 0, to: 0, warn: lastCorner ? ['laatste stuk eindigde in een hoek: gerekend als vrij uiteinde (dop)'] : [] }; });
   sc = sc || scaleXY(); if (!sc) return null;
   const n = t.pts.length; if (n < 2) return [];
   const isBreak = (i) => vertexInfo(t, i, sc).type !== 'Geen hoek';
@@ -3596,7 +3596,7 @@ function renderStyles() {
 
 // ---------- lengtes met de hand ----------
 function manualEditor(mi) {
-  const t = mi >= 0 ? JSON.parse(JSON.stringify(S.manual[mi])) : { manual: true, start: 'Muur - kunststof eindstuk', rows: [{ len: null, after: 'Buitenhoek' }, { len: null, after: 'Muur - kunststof eindstuk' }] };
+  const t = mi >= 0 ? JSON.parse(JSON.stringify(S.manual[mi])) : { manual: true, start: 'Vrij uiteinde', rows: [{ len: null, after: 'Vrij uiteinde' }] };
   const AFTER = ['Buitenhoek', 'Binnenhoek', ...END_TYPES];
   const render = () => {
     modal(`<h3>Lengtes met de hand ingeven</h3>
@@ -3622,8 +3622,10 @@ function manualEditor(mi) {
     ins.forEach((i, k) => i.onkeydown = (e) => { if (e.key === 'Enter') { if (k === ins.length - 1) addRow(); else ins[k + 1].focus(); } });
     $('mNo').onclick = closeModal;
     $('mOk').onclick = () => {
-      grab(); t.rows = t.rows.filter(r => r.len != null);
-      if (!t.rows.length) { $('mErr').textContent = 'Geef minstens één lengte in.'; t.rows.push({ len: null, after: 'Muur - kunststof eindstuk' }); return; }
+      grab(); const endType = t.rows[t.rows.length - 1].after; t.rows = t.rows.filter(r => r.len != null);
+      // Wesley 14/12: een leeg laatste vak weglaten mag het einde niet in een hoek laten eindigen (dan ontbreekt een dop)
+      if (t.rows.length) { const last = t.rows[t.rows.length - 1]; if (last.after === 'Buitenhoek' || last.after === 'Binnenhoek') last.after = (endType === 'Buitenhoek' || endType === 'Binnenhoek') ? 'Vrij uiteinde' : endType; }
+      if (!t.rows.length) { $('mErr').textContent = 'Geef minstens één lengte in.'; t.rows.push({ len: null, after: 'Vrij uiteinde' }); return; }
       if (mi >= 0) S.manual[mi] = t; else { t.color = COLORS[allTraces().length % COLORS.length]; S.manual.push(t); }
       closeModal(); save(); refreshSide();
     };
