@@ -1278,9 +1278,9 @@ function calcStuklijst(rows, o, RU) {
     // neerklapbaar: het tracé wordt in secties verdeeld (max. 12 m als 1 persoon neerklapt, 21 m met 2 personen);
     // tussen 2 secties zijn de buizen onderbroken (kleine opening, telt niet mee in de lengte)
     const K = ty === 'Neerklapbaar' ? Math.max(1, ru(r.len / secMax)) : 1; const W = K - 1;
-    // kort stuk tussen 2 BUITENhoeken (Wesley 2026-12-11): 1 staander volstaat als die max. 0,75 m van elke hoek staat
+    // kort stuk tussen 2 BUITENhoeken (Wesley 2026-12-11) of 2 BINNENhoeken rond een koepel (Wesley 2026-12-14, steunen naar buiten): 1 staander volstaat als die max. 0,75 m van elke hoek staat
     // en de tussenafstand max. 1,5 m blijft (neerklapbaar 1,4 m), dus stuk tot 1,5 m (neerklapbaar 1,4 m)
-    const tussenHoeken = G === 'Buitenhoek' && E === 'Buitenhoek'; const kortMax = ty === 'Neerklapbaar' ? 1.4 : 1.5;
+    const tussenHoeken = (G === 'Buitenhoek' && E === 'Buitenhoek') || (G === 'Binnenhoek' && E === 'Binnenhoek'); const kortMax = ty === 'Neerklapbaar' ? 1.4 : 1.5;
     const Lst = (tussenHoeken && r.len <= kortMax + 1e-9 ? 1 : Math.max(a.min, J <= 0 ? 1 : ru(J / a.s) + 1)) + W - (G === 'Poortje' ? 1 : 0) - (E === 'Poortje' ? 1 : 0);
     const M = Math.min(Lst, (isEnd(G) ? 1 : 0) + (isEnd(E) ? 1 : 0));
     const N = lastIdx[r.tr] === i ? ru(sumF[r.tr] / g('g_lleuning')) : 0;
@@ -1902,7 +1902,7 @@ function vertexInfo(t, i, sc) {
 }
 function pieces(t, sc) {
   // geeft stukken [{len, start, after, idx:[i0..i1], warn}] of null zonder schaal
-  if (t.manual) return t.rows.map((r, k) => { const lastCorner = k === t.rows.length - 1 && (r.after === 'Buitenhoek' || r.after === 'Binnenhoek'); return { len: r.len, start: k === 0 ? t.start : null, after: lastCorner ? 'Vrij uiteinde' : r.after, from: 0, to: 0, warn: lastCorner ? ['laatste stuk eindigde in een hoek: gerekend als vrij uiteinde (dop)'] : [] }; });
+  if (t.manual) return t.rows.map((r, k) => { const isC = (x) => x === 'Buitenhoek' || x === 'Binnenhoek'; const lastCorner = !isC(t.start) && k === t.rows.length - 1 && isC(r.after); /* begint het in een hoek = rondom (koepel): niets aanpassen */ return { len: r.len, start: k === 0 ? t.start : null, after: lastCorner ? 'Vrij uiteinde' : r.after, from: 0, to: 0, warn: lastCorner ? ['laatste stuk eindigde in een hoek: gerekend als vrij uiteinde (dop)'] : [] }; });
   sc = sc || scaleXY(); if (!sc) return null;
   const n = t.pts.length; if (n < 2) return [];
   const isBreak = (i) => vertexInfo(t, i, sc).type !== 'Geen hoek';
@@ -3624,7 +3624,7 @@ function manualEditor(mi) {
     $('mOk').onclick = () => {
       grab(); const endType = t.rows[t.rows.length - 1].after; t.rows = t.rows.filter(r => r.len != null);
       // Wesley 14/12: een leeg laatste vak weglaten mag het einde niet in een hoek laten eindigen (dan ontbreekt een dop)
-      if (t.rows.length) { const last = t.rows[t.rows.length - 1]; if (last.after === 'Buitenhoek' || last.after === 'Binnenhoek') last.after = (endType === 'Buitenhoek' || endType === 'Binnenhoek') ? 'Vrij uiteinde' : endType; }
+      if (t.rows.length && t.start !== 'Buitenhoek' && t.start !== 'Binnenhoek') { const last = t.rows[t.rows.length - 1]; if (last.after === 'Buitenhoek' || last.after === 'Binnenhoek') last.after = (endType === 'Buitenhoek' || endType === 'Binnenhoek') ? 'Vrij uiteinde' : endType; }
       if (!t.rows.length) { $('mErr').textContent = 'Geef minstens één lengte in.'; t.rows.push({ len: null, after: 'Vrij uiteinde' }); return; }
       if (mi >= 0) S.manual[mi] = t; else { t.color = COLORS[allTraces().length % COLORS.length]; S.manual.push(t); }
       closeModal(); save(); refreshSide();
