@@ -126,7 +126,7 @@ table.sl tr.zero td{color:#c0c4cc}.sl-sum{display:flex;flex-wrap:wrap;gap:6px 18
     <button id="bHelp">Hulp</button>
   </div>
 </header>
-<div id="stage" tabindex="0">
+<div id="stage" tabindex="0"><div id="ladderNote" style="display:none;position:absolute;left:10px;top:10px;z-index:5;max-width:460px;background:#fff7ed;border:2px solid #e0611a;border-radius:8px;padding:8px 30px 8px 10px;font-size:13px;box-shadow:0 2px 8px rgba(0,0,0,.15)"></div>
   <img id="lowres" alt="">
   <canvas id="hires"></canvas>
   <canvas id="ov"></canvas>
@@ -1047,6 +1047,108 @@ function markerTraces(opts) {
   }
   return out;
 }
+// ---------- Ingekleurde dakvlakken op een afbeelding (rood = hoogste dak, blauw = terras/groendak, ...) ----------
+// Geeft { w, h, s, white, regions:[{ hb, name, sat, frac, mask, rgb }] } (masker op verkleinde schaal s), grootste verzadiging eerst.
+function morph(m, w, h, r, dil) {
+  let a = m;
+  for (let k = 0; k < r; k++) { const b = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const p = y * w + x; let v = dil ? 0 : 1;
+      for (let dy = -1; dy <= 1 && (dil ? !v : v); dy++) for (let dx = -1; dx <= 1; dx++) { const X = x + dx, Y = y + dy; const q = (X < 0 || Y < 0 || X >= w || Y >= h) ? 0 : a[Y * w + X]; if (dil && q) { v = 1; break; } if (!dil && !q) { v = 0; break; } }
+      b[p] = v; }
+    a = b; }
+  return a;
+}
+function fillHoles(m, w, h) {
+  const N = w * h, out = new Uint8Array(N), stk = new Int32Array(N); let top = 0; const push = (p) => { if (!m[p] && !out[p]) { out[p] = 1; stk[top++] = p; } };
+  for (let x = 0; x < w; x++) { push(x); push((h - 1) * w + x); } for (let y = 0; y < h; y++) { push(y * w); push(y * w + w - 1); }
+  while (top) { const p = stk[--top]; const x = p % w; if (x > 0) push(p - 1); if (x < w - 1) push(p + 1); if (p >= w) push(p - w); if (p < N - w) push(p + w); }
+  const r = new Uint8Array(N); for (let p = 0; p < N; p++) r[p] = out[p] ? 0 : 1; return r;
+}
+function colorRegions(img, maxDim) {
+  const W0 = img.naturalWidth || img.width, H0 = img.naturalHeight || img.height; const s = Math.min(1, (maxDim || 800) / Math.max(W0, H0));
+  const w = Math.max(1, Math.round(W0 * s)), h = Math.max(1, Math.round(H0 * s)); const N = w * h;
+  const cv = document.createElement('canvas'); cv.width = w; cv.height = h; const cx = cv.getContext('2d'); cx.drawImage(img, 0, 0, w, h);
+  const d = cx.getImageData(0, 0, w, h).data; const bin = new Int8Array(N).fill(-1); const sat = new Float32Array(N); let white = 0;
+  for (let p = 0; p < N; p++) { const r = d[4 * p] / 255, g = d[4 * p + 1] / 255, b = d[4 * p + 2] / 255; const mx = Math.max(r, g, b), mn = Math.min(r, g, b); const st = mx ? (mx - mn) / mx : 0; sat[p] = st;
+    if (mx > 0.9 && st < 0.08) white++;
+    if (st < 0.12 || mx < 0.45) continue; const c = mx - mn; let hue; if (mx === r) hue = ((g - b) / c + 6) % 6; else if (mx === g) hue = (b - r) / c + 2; else hue = (r - g) / c + 4; bin[p] = Math.round(hue) % 6; }
+  const names = ['rood', 'geel', 'groen', 'cyaan', 'blauw', 'paars']; const regions = []; const stk = new Int32Array(N);
+  for (let hb = 0; hb < 6; hb++) {
+    let m = new Uint8Array(N); let any = 0; for (let p = 0; p < N; p++) if (bin[p] === hb) { m[p] = 1; any++; } if (any < N * 0.02) continue;
+    m = morph(morph(m, w, h, 2, true), w, h, 2, false); // lijnen van de tekening overbruggen
+    m = morph(morph(m, w, h, 2, false), w, h, 2, true); // dunne gekleurde lijnen weg
+    const lab = new Int32Array(N); let id = 0;
+    for (let p0 = 0; p0 < N; p0++) { if (!m[p0] || lab[p0]) continue; id++; let top = 0; const pix = []; lab[p0] = id; stk[top++] = p0;
+      while (top) { const p = stk[--top]; pix.push(p); const x = p % w; for (const q of [x > 0 ? p - 1 : -1, x < w - 1 ? p + 1 : -1, p - w, p + w]) if (q >= 0 && q < N && m[q] && !lab[q]) { lab[q] = id; stk[top++] = q; } }
+      if (pix.length < N * 0.015) continue;
+      let mm = new Uint8Array(N); pix.forEach(p => mm[p] = 1); mm = fillHoles(mm, w, h);
+      let ss = 0, n = 0, R = 0, G = 0, B = 0, area = 0; for (let p = 0; p < N; p++) if (mm[p]) { area++; if (bin[p] === hb) { ss += sat[p]; n++; R += d[4 * p]; G += d[4 * p + 1]; B += d[4 * p + 2]; } }
+      // een echt ingekleurd vlak is grotendeels gekleurd (een foto of een kader rond iets wit niet)
+      if (n < area * 0.35) continue;
+      regions.push({ hb, name: names[hb], sat: ss / n, frac: area / N, mask: mm, rgb: [R / n, G / n, B / n].map(Math.round) });
+    }
+  }
+  regions.sort((a, b) => b.sat - a.sat);
+  return { w, h, s, white: white / N, regions };
+}
+// Buitencontour van een masker (Moore), als veelhoek in beeldcoördinaten van het origineel
+function maskOutline(m, w, h, s, epsPx) {
+  let st = -1; for (let p = 0; p < w * h; p++) if (m[p]) { st = p; break; } if (st < 0) return null;
+  const at = (x, y) => x >= 0 && y >= 0 && x < w && y < h && m[y * w + x];
+  const dirs = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
+  let x = st % w, y = (st - x) / w; const x0 = x, y0 = y; let dir = 7; const pts = [];
+  for (let it = 0; it < 8 * w * h; it++) { pts.push({ x, y }); let found = false;
+    for (let k = 0; k < 8; k++) { const nd = (dir + 6 + k) % 8; const nx = x + dirs[nd][0], ny = y + dirs[nd][1]; if (at(nx, ny)) { x = nx; y = ny; dir = nd; found = true; break; } }
+    if (!found || (x === x0 && y === y0 && pts.length > 2)) break; }
+  let poly = dpClosed(pts, epsPx || 1.5);
+  poly = cleanPoly(poly, 3, 1); poly = squareJogs(poly, true, 4);
+  return poly.map(q => ({ x: (q.x + 0.5) / s, y: (q.y + 0.5) / s }));
+}
+// Contour van een lager vlak dat tegen een hoger vlak ligt: stukken langs het hogere vlak vallen weg (daar stopt het hekwerk tegen de muur)
+function outlineMinus(m, hi, w, h, s, tol) {
+  const poly = maskOutline(m, w, h, s, 1.5); if (!poly) return [];
+  const near = morph(hi, w, h, tol || 3, true);
+  const isNear = (q) => { const x = Math.round(q.x * s - 0.5), y = Math.round(q.y * s - 0.5); return x >= 0 && y >= 0 && x < w && y < h && near[y * w + x]; };
+  // fijn bemonsteren
+  const pts = []; const n = poly.length;
+  for (let i = 0; i < n; i++) { const a = poly[i], b = poly[(i + 1) % n]; const L = Math.hypot(b.x - a.x, b.y - a.y); const k = Math.max(1, Math.ceil(L * s)); for (let j = 0; j < k; j++) { const q = { x: a.x + (b.x - a.x) * j / k, y: a.y + (b.y - a.y) * j / k, v: j === 0 }; q.n = isNear(q); pts.push(q); } }
+  if (!pts.some(q => q.n)) return [{ pts: poly, closed: true }];
+  let i0 = pts.findIndex(q => q.n); const runs = []; let cur = null;
+  for (let k = 1; k <= pts.length; k++) { const q = pts[(i0 + k) % pts.length]; if (!q.n) { if (!cur) cur = []; cur.push(q); } else if (cur) { runs.push(cur); cur = null; } }
+  if (cur) runs.push(cur);
+  const segL = (p, i) => Math.hypot(p[i + 1].x - p[i].x, p[i + 1].y - p[i].y);
+  return runs.map(r => { let p = dpOpen(r, 2.5 / s); p = squareJogs(p, false, 6 / s);
+      // korte staartjes aan de uiteinden (hoek van de muur) weg
+      while (p.length > 2 && segL(p, 0) < 10 / s) p.shift(); while (p.length > 2 && segL(p, p.length - 2) < 10 / s) p.pop();
+      return { pts: p, closed: false }; })
+    .filter(r => { let L = 0; for (let i = 0; i + 1 < r.pts.length; i++) L += segL(r.pts, i); return L * s > 40; });
+}
+// Gebogen lijnen (bolle dakrand) zijn in de pdf vaak veel korte stukjes. Stukjes van dezelfde stijl die met een kleine knik
+// aan elkaar sluiten, tellen samen als één lijn: geeft per stukje de lengte van de hele boog (0 als het geen boog is).
+function arcLengths(segs, sty, tol) {
+  const n = segs.length / 4; const out = new Float32Array(n); const key = (x, y) => Math.round(x / tol) + ',' + Math.round(y / tol); const nodes = new Map();
+  for (let i = 0; i < n; i++) for (const e of [0, 1]) { const k = key(segs[4 * i + 2 * e], segs[4 * i + 2 * e + 1]); let a = nodes.get(k); if (!a) nodes.set(k, a = []); a.push(i * 2 + e); }
+  const par = new Int32Array(n).map((_, i) => i); const f = (a) => { while (par[a] !== a) a = par[a] = par[par[a]]; return a; }; const turns = [];
+  const dir = (i, e) => { const x1 = segs[4 * i], y1 = segs[4 * i + 1], x2 = segs[4 * i + 2], y2 = segs[4 * i + 3]; const L = Math.hypot(x2 - x1, y2 - y1) || 1; return e ? [(x2 - x1) / L, (y2 - y1) / L] : [(x1 - x2) / L, (y1 - y2) / L]; };
+  for (const a of nodes.values()) { if (a.length < 2 || a.length > 4) continue;
+    for (let p = 0; p < a.length; p++) for (let q = p + 1; q < a.length; q++) { const i = a[p] >> 1, j = a[q] >> 1; if (i === j || sty[i] !== sty[j]) continue;
+      // richting door het knooppunt: van i naar het punt, dan verder langs j
+      const di = dir(i, a[p] & 1), dj = dir(j, a[q] & 1); const c = -(di[0] * dj[0] + di[1] * dj[1]); if (c < Math.cos(25 * Math.PI / 180)) continue;
+      // draaihoek in het knooppunt (met teken): een boog draait altijd dezelfde kant op
+      const ang = Math.atan2(-di[0] * dj[1] + di[1] * dj[0], c); turns.push(i, ang);
+      par[f(i)] = f(j); } }
+  const tot = new Map(), cnt = new Map(), turn = new Map();
+  for (let i = 0; i < n; i++) { const r = f(i); const L = Math.hypot(segs[4 * i + 2] - segs[4 * i], segs[4 * i + 3] - segs[4 * i + 1]); tot.set(r, (tot.get(r) || 0) + L); cnt.set(r, (cnt.get(r) || 0) + 1); }
+  const tS = new Map(), tA = new Map(); for (let k = 0; k < turns.length; k += 2) { const r = f(turns[k]), a = turns[k + 1]; tS.set(r, (tS.get(r) || 0) + a); tA.set(r, (tA.get(r) || 0) + Math.abs(a)); }
+  // enkel echte bogen: samen minstens 20 graden gedraaid, (bijna) altijd dezelfde kant op
+  const isArc = (r) => (tA.get(r) || 0) >= 20 * Math.PI / 180;
+  // grootte van elke boog (voor kleine volle cirkels: koepel, schacht = geen dakrand)
+  const bb = new Map(); for (let i = 0; i < n; i++) { const r = f(i); let b = bb.get(r); if (!b) bb.set(r, b = [Infinity, Infinity, -Infinity, -Infinity]); for (const e of [0, 2]) { const x = segs[4 * i + e], y = segs[4 * i + e + 1]; if (x < b[0]) b[0] = x; if (y < b[1]) b[1] = y; if (x > b[2]) b[2] = x; if (y > b[3]) b[3] = y; } }
+  const comp = new Int32Array(n), diag = new Float32Array(n), trn = new Float32Array(n);
+  for (let i = 0; i < n; i++) { const r = f(i); comp[i] = r; if (cnt.get(r) >= 4 && isArc(r)) { out[i] = tot.get(r); const b = bb.get(r); diag[i] = Math.hypot(b[2] - b[0], b[3] - b[1]); trn[i] = tA.get(r); } }
+  out.diag = diag; out.turn = trn;
+  out.comp = comp; return out;
+}
 </script>
 <script>// Rekenmotor stuklijst volgens de regels van de fabrikant (rekenregels_EVO.md).
 // RULES wordt bij het bouwen ingeplakt: regels, omschrijvingen en VERKOOPprijzen (nooit aankoopprijzen).
@@ -1377,7 +1479,7 @@ async function loadPdfjs() {
 function scaleXY() {
   const p = P();
   const cals = p.cals.filter(c => c.m > 0);
-  if (cals.length === 1) { const c = cals[0]; const d = Math.hypot(c.b.x - c.a.x, c.b.y - c.a.y); return { sx: c.m / d, sy: c.m / d, src: c.auto === 'korte zijde' ? `korte zijde ${fmt(c.m)} m (mail)` : c.auto === 'foto' ? `${fmt(c.m)} m gelezen op de foto` : c.auto ? `totale lengte ${fmt(c.m)} m` : 'kalibratie' }; }
+  if (cals.length === 1) { const c = cals[0]; const d = Math.hypot(c.b.x - c.a.x, c.b.y - c.a.y); return { sx: c.m / d, sy: c.m / d, src: c.auto === 'maat' ? `maten gelezen op het plan, in ${c.unit}` : c.auto === 'korte zijde' ? `korte zijde ${fmt(c.m)} m (mail)` : c.auto === 'foto' ? `${fmt(c.m)} m gelezen op de foto` : c.auto ? `totale lengte ${fmt(c.m)} m` : 'kalibratie' }; }
   if (cals.length >= 2) {
     const [c1, c2] = cals;
     const h = (c) => Math.abs(c.b.x - c.a.x) > 4 * Math.abs(c.b.y - c.a.y);
@@ -1473,22 +1575,23 @@ async function showPage(n) {
     const ol = await S.page.getOperatorList();
     const r = extractSegments(ol, pdfjs.OPS, S.vp.transform);
     dedupe(r);
-    S.segs = r.segs; S.sty = r.sty; S.styles = r.styles; S.chain = chainLengths(S.segs); S.frame = frameLines(S.segs, S.chain, S.W, S.H); S.__dbl = null;
+    S.segs = r.segs; S.sty = r.sty; S.styles = r.styles; S.chain = chainLengths(S.segs); S.chainA = S.chain; S.arc = window.__noArc ? null : arcLengths(S.segs, S.sty, 0.3); S.__chainU = 0; S.frame = frameLines(S.segs, S.chain, S.W, S.H); S.__dbl = null;
     S.snapOn = S.styles.map(st => defaultSnap(st));
     buildGrid();
     const tc = await S.page.getTextContent();
     S.texts = tc.items.filter(it => it.str && it.str.trim()).map(it => { const m = pdfjs.Util.transform(S.vp.transform, it.transform); return { str: it.str.trim(), m, w: it.width, h: it.height || Math.hypot(m[2], m[3]) }; });
+    if (!window.__noTB) textBoxLines();
     // lage resolutie achtergrond
     const lz = Math.min(3000 / Math.max(S.W, S.H), 4);
     const c = document.createElement('canvas'); c.width = Math.ceil(S.W * lz); c.height = Math.ceil(S.H * lz);
     const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
     await S.page.render({ canvasContext: ctx, canvas: c, viewport: S.page.getViewport({ scale: lz }) }).promise;
-    $('lowres').src = c.toDataURL('image/png'); $('lowres').dataset.z = lz;
+    $('lowres').src = c.toDataURL('image/png'); $('lowres').dataset.z = lz; S.lowCv = c; S.lowZ = lz; S.lowPx = null;
   } else {
     const url = URL.createObjectURL(new Blob([S.bytes], { type: S.file.type || 'image/png' }));
     const im = new Image(); im.src = url; await im.decode();
     S.img = im; S.W = im.naturalWidth; S.H = im.naturalHeight;
-    S.segs = new Float32Array(0); S.chain = null; S.frame = null; S.sty = new Uint32Array(0); S.styles = []; S.snapOn = []; S.texts = []; buildGrid();
+    S.segs = new Float32Array(0); S.chain = null; S.chainA = null; S.arc = null; S.frame = null; S.sty = new Uint32Array(0); S.styles = []; S.snapOn = []; S.texts = []; buildGrid();
     $('lowres').src = url; $('lowres').dataset.z = 1;
   }
   fit(); renderStyles(); refreshSide();
@@ -1515,6 +1618,7 @@ async function showPage(n) {
     setHint('Dakrand zoeken…'); await new Promise(r => setTimeout(r, 30));
     try { if (!autoFindRoof(true)) setHint('Het dak werd niet automatisch gevonden. Klik op Automatisch tracé en dan op een vrije plek op het dak.'); } catch (e) { console.error(e); }
   }
+  try { ladderNote(); } catch (e) { console.error(e); }
   window.__ready = (window.__ready || 0) + 1;
 }
 function defaultSnap(st) {
@@ -2016,7 +2120,7 @@ function click(e) {
 function dblMask() {
   const sc = scaleXY(); if (!sc) return null;
   const u = 1 / sc.sx, sg = S.segs, okS = (i) => S.snapOn[S.sty[i]] && S.styles[S.sty[i]].kind === 's' && !(S.frame && S.frame[i]);
-  const len = (i) => Math.max(Math.hypot(sg[4*i+2] - sg[4*i], sg[4*i+3] - sg[4*i+1]), S.chain ? S.chain[i] : 0);
+  const len = (i) => Math.max(Math.hypot(sg[4*i+2] - sg[4*i], sg[4*i+3] - sg[4*i+1]), S.chainA ? S.chainA[i] : 0);
   if (!S.__dbl) { const n = S.sty.length; const d = new Uint8Array(n);
     for (let i = 0; i < n; i++) { if (!okS(i) || len(i) < 2 * u) continue; const x1 = sg[4*i], y1 = sg[4*i+1], x2 = sg[4*i+2], y2 = sg[4*i+3]; const L = Math.hypot(x2 - x1, y2 - y1); if (L < 0.3 * u) continue;
       const vx = (x2 - x1) / L, vy = (y2 - y1) / L;
@@ -2026,6 +2130,16 @@ function dblMask() {
         const pd = Math.abs(-(a1 - x1) * vy + (b1 - y1) * vx); if (pd < 0.08 * u || pd > 0.8 * u) continue;
         const t1 = (a1 - x1) * vx + (b1 - y1) * vy, t2 = (a2 - x1) * vx + (b2 - y1) * vy; const ov = Math.min(L, Math.max(t1, t2)) - Math.max(0, Math.min(t1, t2));
         if (ov >= 0.5 * Math.min(L, L2)) { d[i] = 1; break; } } }
+    // bogen (bolle dakrand, in veel korte stukjes): dubbel als langs minstens de helft van de boog een evenwijdige lijn op 8-80 cm ligt
+    if (S.arc && S.arc.comp && !window.__noArcDbl) { const A = S.arc, C = A.comp; const byC = new Map();
+      for (let i = 0; i < n; i++) if (A[i] >= 2 * u && A.diag[i] >= 1.8 * u && okS(i) && !(A.turn[i] > 5.2 && A.diag[i] < 8 * u)) { if (!byC.has(C[i])) byC.set(C[i], []); byC.get(C[i]).push(i); }
+      for (const [c, mem] of byC) { let hit = 0, tot = 0; const step = Math.max(1, Math.floor(mem.length / 60));
+        for (let k = 0; k < mem.length; k += step) { const i = mem[k]; const x = (sg[4*i] + sg[4*i+2]) / 2, y = (sg[4*i+1] + sg[4*i+3]) / 2; const L = Math.hypot(sg[4*i+2] - sg[4*i], sg[4*i+3] - sg[4*i+1]) || 1; const vx = (sg[4*i+2] - sg[4*i]) / L, vy = (sg[4*i+3] - sg[4*i+1]) / L; tot++;
+          for (const j of segsNear(x, y, 0.8 * u)) { if (C[j] === c || !okS(j)) continue; const a1 = sg[4*j], b1 = sg[4*j+1], a2 = sg[4*j+2], b2 = sg[4*j+3]; const L2 = Math.hypot(a2 - a1, b2 - b1); if (L2 < 1e-6) continue;
+            if (Math.abs(((a2 - a1) * vx + (b2 - b1) * vy) / L2) < 0.97) continue; if (len(j) < 2 * u && !(A[j] >= 2 * u)) continue;
+            const t = Math.max(0, Math.min(1, ((x - a1) * (a2 - a1) + (y - b1) * (b2 - b1)) / (L2 * L2))); const dd = Math.hypot(x - a1 - t * (a2 - a1), y - b1 - t * (b2 - b1));
+            if (dd >= 0.08 * u && dd <= 0.8 * u) { hit++; break; } } }
+        if (tot && hit >= 0.5 * tot) mem.forEach(i => d[i] = 1); } }
     S.__dbl = d; }
   return S.__dbl;
 }
@@ -2510,7 +2624,29 @@ function useMarkers() {
     ${klap ? '<p><b>Neerklapbaar</b> gekozen omdat het label dat vraagt.</p>' : ''}<p class="mute" style="font-size:13px">Staat er nog hekwerk op het plan zonder aanduiding? Klik op Automatisch tracé en dan op dat dak.</p><button class="prim" onclick="closeModal()">OK</button>`);
   return true;
 }
-function autoFindRoof(silent) { const r = autoFindRoof0(silent); if (r) { setTimeout(checkRoofParts, 60); setTimeout(sheetEdgeNote, 80); } return r; }
+// meerdere losse daken op één blad: de andere daken ook een tracé geven (buitenrand van elk gebouw)
+function extraRoofs() {
+  const M = S.__multi, F = S.__fb; if (!M || !F) return 0; const sc = scaleXY(); let n = 0; const keep = S.auto;
+  for (const b of M.blobs) { S.auto = { seeds: [], ids: [], pre: Object.assign(F.fb.blobMask(b.id, 0, 0), { cell: F.cell, close: Math.max(3, Math.round(0.4 / sc.sx / F.cell)), open: Math.max(2, Math.round(0.6 / sc.sx / F.cell)) }) };
+    try { runAuto(null, 'blob'); if (S.auto && S.auto.ids.length) n++; } catch (e) { console.error(e); } }
+  if (keep && !S.auto) S.auto = keep; closeModal();
+  return n;
+}
+// Kooiladder / ladder op het plan: niet berekenen, wel melden zodat de gebruiker navraagt of die aangeboden moet worden
+function ladderNote() {
+  const el = $('ladderNote'); if (!el) return; const hits = [];
+  if (S.kind === 'pdf') { const sc = scaleXY(); for (const t of titleLines()) if (/kooi\s*ladder|ladder|kooitrap|rugbeschermer/i.test(t.s) && !hits.some(h => h.s === t.s)) hits.push({ s: t.s, x: t.x, y: t.y });
+    if (sc && S.segs) { try { const L = findLadders(S.segs, 1 / sc.sx); S.__ladShapes = L.length; } catch (e) {} } }
+  else (S.ocrWords || []).forEach(w => { if (/ladder/i.test(w.t)) hits.push({ s: w.line || w.t, x: w.x, y: w.y }); });
+  S.ladders = hits;
+  if (!hits.length) { el.style.display = 'none'; return; }
+  el.innerHTML = `<b>Ladder op het plan</b>: ${hits.slice(0, 3).map(h => '"' + esc(h.s.slice(0, 60)) + '"').join(', ')}. De app rekent geen ladders: <b>vraag na of de kooiladder aangeboden moet worden</b>. <a href="#" id="ladGo">Toon</a><span id="ladX" style="position:absolute;right:8px;top:4px;cursor:pointer;font-weight:bold">×</span>`;
+  el.style.display = 'block'; $('ladX').onclick = () => el.style.display = 'none';
+  $('ladGo').onclick = (e) => { e.preventDefault(); const h = hits[0]; const r = Math.max(S.W, S.H) * 0.04; zoomTo([h.x - r, h.y - r, h.x + r, h.y + r]); };
+}
+function autoFindRoof(silent) { const r = autoFindRoof0(silent); if (r && S.__multi) { const n = extraRoofs(); const tot = n + 1; const all = [S.__bld, ...S.__multi.blobs]; const xs = all.flatMap(b => [b.bbox[0], b.bbox[2]]), ys = all.flatMap(b => [b.bbox[1], b.bbox[3]]); zoomTo([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]);
+    setHint(`${tot} daken gevonden op dit blad (${S.__multi.titled ? 'uit de titels (dakplan, bovenzicht dak)' : 'aan de arcering (groendak) en de grootte'}): elk dak kreeg een eigen tracé. Hoort er een dak niet bij? Selecteer het tracé en klik Wissen.`); }
+  if (r) { setTimeout(checkRoofParts, 60); setTimeout(sheetEdgeNote, 80); setTimeout(levelSheetNote, 120); } return r; }
 // deelplan: een zijde van het tracé ligt tegen de rand van het blad, het dak loopt daar wellicht door op een ander plan
 function sheetEdgeNote() {
   const sc = scaleXY(); const ids = (S.auto && S.auto.ids) || []; if (!sc) return;
@@ -2520,11 +2656,15 @@ function sheetEdgeNote() {
     if ((Math.abs(a.y - b.y) < 0.02 * L && near(a.y, S.H) && near(b.y, S.H)) || (Math.abs(a.x - b.x) < 0.02 * L && near(a.x, S.W) && near(b.x, S.W))) sides.push(fmt(L * sc.sx) + ' m'); } });
   if (sides.length) setHint(`Let op: ${sides.join(' en ')} ligt tegen de rand van het blad. Is dit een deelplan (bv. tussen 2 assen), dan loopt het dak daar door en hoort er geen hekwerk: knip dat stuk weg met ✂ Stuk wegknippen.`);
 }
+// bogen bij de lange lijnen tellen (bolle dakrand), behalve kleine volle cirkels (koepel, ronde schacht: < 3 m)
+function buildChainA() { const sc = scaleXY(); if (!sc || !S.arc || !S.chain) return; const u = 1 / sc.sx; if (S.__chainU === u) return; S.__chainU = u;
+  const al = S.arc, ca = Float32Array.from(S.chain); for (let i = 0; i < al.length; i++) if (al[i] > ca[i] && al[i] >= 2 * u && al.diag[i] >= 1.8 * u && !(al.turn[i] > 5.2 && al.diag[i] < 8 * u)) ca[i] = al[i]; // geen deurdraaiing, koepel of ronde schacht
+  ca.merged = S.chain.merged; ca.mergedIdx = S.chain.mergedIdx; S.chainA = ca; S.__dbl = null; }
 function autoFindRoof0(silent) {
   if (!S.W || S.kind !== 'pdf') return false;
-  const sc = scaleXY(); if (!sc) return false;
+  const sc = scaleXY(); if (!sc) return false; buildChainA();
   const big = Math.max(S.W, S.H); const cell = Math.max(big / 1500, 0.08 / sc.sx); const u = 1 / sc.sx;
-  const fb = findBuildings({ chain: S.chain, close: window.__close || 1, W: S.W, H: S.H, cell, segs: S.segs, sty: S.sty, minLen: 1.0 * u, minA: 1.5 * u * u, useStyle: (i) => S.snapOn[S.sty[i]] && S.styles[S.sty[i]].kind === 's' && !(S.frame && S.frame[i]) });
+  const fb = findBuildings({ chain: S.chainA, close: window.__close || 1, W: S.W, H: S.H, cell, segs: S.segs, sty: S.sty, minLen: 1.0 * u, minA: 1.5 * u * u, useStyle: (i) => S.snapOn[S.sty[i]] && S.styles[S.sty[i]].kind === 's' && !(S.frame && S.frame[i]) });
   const bl = fb.blobs; const m2 = sc.sx * sc.sx;
   S.__blobs = bl.slice().sort((a, b) => b.area - a.area).slice(0, 5).map(b => ({ a: Math.round(b.area * m2), n: b.seeds.length, bb: b.bbox.map(v => Math.round(v)) }));
   const cand = bl.filter(b => b.seeds.length && b.area * m2 > 50 && !((b.bbox[2] - b.bbox[0]) > S.W * 0.8 && (b.bbox[3] - b.bbox[1]) > S.H * 0.8) && Math.min(b.bbox[2] - b.bbox[0], b.bbox[3] - b.bbox[1]) * sc.sx > 4);
@@ -2537,13 +2677,26 @@ function autoFindRoof0(silent) {
   const skip = (S.skipByPage || {})[S.pageNum] || [];
   for (let k = cand.length - 1; k >= 0; k--) if (skip.some(q => q.every((v, i) => Math.abs(v - cand[k].bbox[i]) < 3))) cand.splice(k, 1);
   cand.sort((a, b) => b.area - a.area);
+  // meerdere tekeningen op één blad (bv. gewelvenplan + dakplan): de tekening met de titel "dakplan" eronder/erboven gaat voor
+  { const hs = (S.texts || []).map(t => t.h || 0).sort((a, b) => a - b); const hMed = hs.length ? hs[Math.floor(hs.length / 2)] : 0; const TL = titleLines().filter(x => x.h >= 1.3 * hMed && /^[a-z]/i.test(x.s) && x.s.split(/\s+/).length <= 4); const title = (b) => { const B = b.bbox, h = B[3] - B[1], w = B[2] - B[0]; let t = 0;
+      for (const x of TL) { const s = x.s; if (s.length > 30) continue; const cx = x.x, cy = x.y; if (cx < B[0] - 0.05 * w || cx > B[2] + 0.05 * w || cy < B[1] - 0.25 * h || cy > B[3] + 0.25 * h || (cy > B[1] + 0.02 * h && cy < B[3] - 0.02 * h)) continue; // titel staat onder of boven de tekening, niet erin
+        if ((/^dakplan|^dakaanzicht|^plan\s*dak|^roof\s*plan|^vue\s*en\s*toiture|(^|\s)dak(plan)?(\s|$)/i.test(s)) && !/gewelven|grondplan|verdieping/i.test(s)) { t = Math.max(t, 1); b.__ts = s; } } return t; };
+    S.__multi = null;
+    if (cand.length > 1) { cand.forEach(b => b.__t = title(b)); const dks = cand.filter(b => b.__t > 0 && b.area * m2 >= 30).sort((a, b) => b.area - a.area);
+      // zelfde gebouw twee keer getekend (bv. "Dakplan Labo" en "Bovenzicht Labo Dak"): één keer nemen
+      const uniq = []; dks.forEach(b => { const w = b.bbox[2] - b.bbox[0], h = b.bbox[3] - b.bbox[1]; if (!uniq.some(q => Math.abs(q.area / b.area - 1) < 0.12 && Math.abs((q.bbox[2] - q.bbox[0]) / w - 1) < 0.1 && Math.abs((q.bbox[3] - q.bbox[1]) / h - 1) < 0.1)) uniq.push(b); });
+      let multi = uniq;
+      // geen titels: meerdere losse daken herkennen aan de arcering (groendak, kruisarcering) en de grootte
+      if (!multi.length) { const hd = (b) => { const B = b.bbox, sg = S.segs; let d = 0; for (let i = 0; i < sg.length / 4; i++) { const x = (sg[4*i] + sg[4*i+2]) / 2, y = (sg[4*i+1] + sg[4*i+3]) / 2; if (x < B[0] || x > B[2] || y < B[1] || y > B[3]) continue; const dx = sg[4*i+2] - sg[4*i], dy = sg[4*i+3] - sg[4*i+1]; const L = Math.hypot(dx, dy); if (L > 1e-3 && Math.abs(dx * dy) / (L * L) > 0.35) d += L; } return d * sc.sx / (b.area * m2); };
+        const big = cand[0].area; const h = cand.filter(b => b.area >= 0.3 * big && hd(b) >= 0.3); if (h.length >= 2) multi = h; }
+      S.__titled = uniq.map(b => b.__ts + ' ' + b.bbox.map(Math.round)); if (multi.length) { cand.splice(cand.indexOf(multi[0]), 1); cand.unshift(multi[0]); if (multi.length > 1) S.__multi = { blobs: multi.slice(1), titled: !!uniq.length }; } } }
   S.__cand = cand.slice(0, 5).map(b => ({ a: Math.round(b.area * m2), n: b.seeds.length, bb: b.bbox.map(v => Math.round(v)) }));
   if (!cand.length) { if (!silent) setHint('Geen dak gevonden. Klik op Automatisch tracé en dan op het dak.'); return false; }
   // inplantingsplan / masterplan: de hele site hangt aan elkaar (veel vakken over bijna het hele blad); wat overblijft is
   // dan een klein los vakje (vaak buiten de site). Niet gokken: de gebruiker klikt het dak aan.
   const site = bl.filter(x => x.seeds.length >= 50 && !cand.includes(x)).sort((p, q) => q.area - p.area)[0];
   if (site && cand[0].area < 0.02 * site.area) { S.__site = true; setMode('auto'); setHint('Dit lijkt een inplantingsplan met meerdere gebouwen: de app gokt niet welk dak. Klik met Automatisch tracé op het dak dat hekwerk krijgt (Shift+klik voor nog een dak).'); return false; }
-  const b = cand[0]; S.__bld = b;
+  const b = cand[0]; S.__bld = b; S.__fb = { fb, cell, bl };
   // in het gebouw: het vak dat (met gaten gevuld) het grootste dakvlak geeft, maar geen ring rond het dak
   const top = b.seeds.slice().sort((p, q) => q.a - p.a).slice(0, 8).map(q => Object.assign({}, q, fb.fillInfo(q.k)));
   const ok = top.filter(q => q.hole < 0.6 * q.F); ok.sort((p, q) => q.F - p.F);
@@ -2556,11 +2709,14 @@ function autoFindRoof0(silent) {
   S.__fill = [];
   S.styles.forEach((st, si) => {
     if (st.kind !== 'f' || sat(st.color) < 20 || st.length * sc.sx < 20) return;
-    const fbf = findBuildings({ chain: S.chain, W: S.W, H: S.H, cell, segs: S.segs, sty: S.sty, minLen: 0, minA: 1.5 * u * u, useStyle: (i) => S.sty[i] === si });
+    const fbf = findBuildings({ chain: S.chainA, W: S.W, H: S.H, cell, segs: S.segs, sty: S.sty, minLen: 0, minA: 1.5 * u * u, useStyle: (i) => S.sty[i] === si });
     for (const fb2 of fbf.blobs) { const q = fb2.bbox, B = b.bbox; const m = 0.05 * Math.max(B[2] - B[0], B[3] - B[1]);
       const inside = q[0] >= B[0] - m && q[1] >= B[1] - m && q[2] <= B[2] + m && q[3] <= B[3] + m;
-      S.__fill.push({ c: st.color, a: Math.round(fb2.area * m2), inside });
-      if (inside && fb2.area * m2 >= 50 && fb2.area >= (window.__fmin || 0.1) * b.area && fb2.area < 0.98 * b.area && (!fillPick || fb2.area > fillPick.blob.area)) fillPick = { fb: fbf, blob: fb2 }; }
+      // is het vlak echt ingekleurd? (een dunne gekleurde lijn of strook rond een wit vlak is geen ingekleurd dak)
+      const cov = fillCover(fbf, fb2, st.color, cell);
+      S.__fill.push({ c: st.color, a: Math.round(fb2.area * m2), inside, cov: Math.round(cov * 100) / 100 });
+      // (een gekleurde omtreklijn rond bijna het hele gebouw telt wel: dat is de dakrand zelf, bv. 2991-BD)
+      if (inside && (cov >= 0.3 || fb2.area >= 0.9 * b.area) && fb2.area * m2 >= 50 && fb2.area >= (window.__fmin || 0.1) * b.area && fb2.area < 0.98 * b.area && (!fillPick || fb2.area > fillPick.blob.area)) fillPick = { fb: fbf, blob: fb2 }; }
   });
   if (fillPick) {
     S.auto = { seeds: [], ids: [], fromFill: true, pre: Object.assign(fillPick.fb.blobMask(fillPick.blob.id, 0, 0), { cell, open: Math.max(2, Math.round((window.__open || 0.6) / sc.sx / cell)) }) }; runAuto(null, 'blob');
@@ -2581,12 +2737,12 @@ function autoFindRoof0(silent) {
     const minA = (window.__minA || 5) / m2;
     // buitenrand van het hele gebouw: maatlijnen (met hun hulplijnen aan het gebouw vast) niet meenemen, anders komt de rand op de maatlijn
     let fbU = fb, bU = b; const dm = S.dimByPage[S.pageNum];
-    if (dm && dm.some(v => v)) { const fbD = findBuildings({ chain: S.chain, close: window.__close || 1, W: S.W, H: S.H, cell, segs: S.segs, sty: S.sty, minLen: 1.0 * u, minA: 1.5 * u * u, useStyle: (i) => S.snapOn[S.sty[i]] && S.styles[S.sty[i]].kind === 's' && !(S.frame && S.frame[i]) && !dm[i] });
+    if (dm && dm.some(v => v)) { const fbD = findBuildings({ chain: S.chainA, close: window.__close || 1, W: S.W, H: S.H, cell, segs: S.segs, sty: S.sty, minLen: 1.0 * u, minA: 1.5 * u * u, useStyle: (i) => S.snapOn[S.sty[i]] && S.styles[S.sty[i]].kind === 's' && !(S.frame && S.frame[i]) && !dm[i] });
       const cx = (b.bbox[0] + b.bbox[2]) / 2, cy = (b.bbox[1] + b.bbox[3]) / 2;
       const bD = fbD.blobs.filter(x => x.seeds.length && x.bbox[0] <= cx && x.bbox[2] >= cx && x.bbox[1] <= cy && x.bbox[3] >= cy && x.area >= 0.7 * b.area).sort((p, q) => q.area - p.area)[0];
       if (bD) { fbU = fbD; bU = bD; } }
     // dakrand = dubbele lijn (Wesley 2026-12-14): enkel dubbele lijnen gebruiken; losse maatlijnen en rasterlijnen vallen dan weg
-    { const dbl = dblMask(); if (dbl) { const fb2 = findBuildings({ chain: S.chain, close: Math.max(1, Math.ceil(0.35 / sc.sx / cell)), W: S.W, H: S.H, cell, segs: S.segs, sty: S.sty, minLen: 1.0 * u, minA: 1.5 * u * u, useStyle: (i) => S.snapOn[S.sty[i]] && S.styles[S.sty[i]].kind === 's' && !(S.frame && S.frame[i]) && dbl[i] && !(dm && dm[i]) });
+    { const dbl = dblMask(); if (dbl) { const fb2 = findBuildings({ chain: S.chainA, close: Math.max(1, Math.ceil(0.35 / sc.sx / cell)), W: S.W, H: S.H, cell, segs: S.segs, sty: S.sty, minLen: 1.0 * u, minA: 1.5 * u * u, useStyle: (i) => S.snapOn[S.sty[i]] && S.styles[S.sty[i]].kind === 's' && !(S.frame && S.frame[i]) && dbl[i] && !(dm && dm[i]) });
       const cx = (b.bbox[0] + b.bbox[2]) / 2, cy = (b.bbox[1] + b.bbox[3]) / 2;
       const b2 = fb2.blobs.filter(x => x.bbox[0] <= cx && x.bbox[2] >= cx && x.bbox[1] <= cy && x.bbox[3] >= cy && x.area >= 0.5 * b.area && x.area < 0.98 * bU.area).sort((p, q) => q.area - p.area)[0];
       S.__dblPick = b2 ? Math.round(b2.area * m2) + ' / ' + Math.round(bU.area * m2) : 'geen';
@@ -2600,6 +2756,108 @@ function autoFindRoof0(silent) {
   zoomTo(b.bbox);
   return true;
 }
+// Tekstkader (notitieblok met meerdere regels tekst, bv. lasten of opmerkingen): de lijnen van dat kader zijn geen dakrand,
+// ook niet als het kader op de dakrand ligt. Ze gaan bij de kaderlijnen (S.frame).
+function textBoxLines() {
+  const T = (S.texts || []).map(t => { const q = textPoly(t); const xs = q.map(p => p.x), ys = q.map(p => p.y); return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys), h: Math.min(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)) }; }).filter(b => b.h > 0);
+  const n = T.length; if (!n || !S.frame) return; const par = T.map((_, i) => i); const f = (a) => { while (par[a] !== a) a = par[a] = par[par[a]]; return a; };
+  // regels van één blok: boven elkaar, met een tussenruimte van hoogstens één regel
+  const ord = T.map((_, i) => i).sort((a, b) => T[a].y0 - T[b].y0);
+  for (let a = 0; a < n; a++) { const A = T[ord[a]]; for (let b = a + 1; b < n; b++) { const B = T[ord[b]]; if (B.y0 > A.y1 + 1.2 * A.h) break; const h = Math.max(A.h, B.h);
+    if (Math.abs(A.h - B.h) < 0.35 * h && B.x0 < A.x1 + 0.8 * h && A.x0 < B.x1 + 0.8 * h) par[f(ord[a])] = f(ord[b]); } }
+  const G = new Map(); T.forEach((b, i) => { const r = f(i); if (!G.has(r)) G.set(r, []); G.get(r).push(b); });
+  const boxes = []; for (const g of G.values()) { const ys = new Set(g.map(b => Math.round(b.y0 / (b.h * 0.6)))); if (ys.size < 4) continue;
+    const h = g.reduce((t, b) => t + b.h, 0) / g.length; const B = [Math.min(...g.map(b => b.x0)), Math.min(...g.map(b => b.y0)), Math.max(...g.map(b => b.x1)), Math.max(...g.map(b => b.y1))];
+    if (B[2] - B[0] < 8 * h || (B[2] - B[0]) * (B[3] - B[1]) > 0.03 * S.W * S.H) continue; boxes.push({ B, m: 1.5 * h }); }
+  const sg = S.segs, ns = sg.length / 4; let k = 0;
+  for (const { B, m } of boxes) for (let i = 0; i < ns; i++) { const x1 = sg[4 * i], y1 = sg[4 * i + 1], x2 = sg[4 * i + 2], y2 = sg[4 * i + 3];
+    const inb = (x, y) => x >= B[0] - m && x <= B[2] + m && y >= B[1] - m && y <= B[3] + m; if (!inb(x1, y1) || !inb(x2, y2) || S.frame[i]) continue;
+    // enkel de lijnen van het kader zelf (langs de rand van het tekstblok), niet wat eronder getekend is
+    const nearH = (y) => Math.abs(y - B[1]) < m || Math.abs(y - B[3]) < m, nearV = (x) => Math.abs(x - B[0]) < m || Math.abs(x - B[2]) < m;
+    if ((Math.abs(y2 - y1) < 0.1 * Math.abs(x2 - x1) && nearH(y1) && nearH(y2)) || (Math.abs(x2 - x1) < 0.1 * Math.abs(y2 - y1) && nearV(x1) && nearV(x2))) { S.frame[i] = 1; k++; } }
+  S.__textBoxes = boxes.length + ' kaders, ' + k + ' lijnen';
+}
+// tekstregels: stukken tekst op dezelfde regel vlak na elkaar samen ("Bovenzicht" + "Dak" + "Office")
+function titleLines() {
+  if (S.__tl && S.__tl.src === S.texts) return S.__tl.v;
+  const T = (S.texts || []).map(t => ({ s: t.str.trim(), x0: t.m[4], x1: t.m[4] + (t.w || 0), y: t.m[5], h: t.h || 5 })).sort((a, b) => a.x0 - b.x0); const used = new Set(); const out = [];
+  for (const t of T) { if (used.has(t)) continue; let s = t.s, x1 = t.x1; used.add(t);
+    for (let k = 0; k < 8; k++) { const nx = T.find(q => !used.has(q) && Math.abs(q.y - t.y) < 0.4 * t.h && Math.abs(q.h - t.h) < 0.3 * t.h && q.x0 >= x1 - 0.5 * t.h && q.x0 < x1 + 1.5 * t.h); if (!nx) break; used.add(nx); s += ' ' + nx.s; x1 = nx.x1; }
+    out.push({ s, x: (t.x0 + x1) / 2, x0: t.x0, x1, y: t.y, h: t.h }); }
+  S.__tl = { src: S.texts, v: out }; return out;
+}
+// ---- Blad met meerdere vensters (grondplan per niveau, gewelvenplan, dakplan) ----
+// Elk venster: titel ("GRONDPLAN KANTOOR NIV. +500"), niveau, vak op het blad en de asnamen (W, X, 14, 5 ...) om de vensters op elkaar te leggen.
+function sheetWindows() {
+  const F = S.__fb; if (!F) return [];
+  const T = (S.texts || []).map(t => ({ s: t.str.trim(), x0: t.m[4], x1: t.m[4] + (t.w || 0), y: t.m[5], h: t.h || 5 }));
+  const out = [];
+  for (const tl of titleLines()) { const t = tl; let s = tl.s, x1 = tl.x1; if (!/^(grondplan|gewelvenplan|dakplan|vloerplan|bovenzicht)\b/i.test(s)) continue;
+    if (s.length > 60) continue; let kind = /^(\w+)/.exec(s)[1].toLowerCase(); if (kind === 'bovenzicht' || (kind !== 'gewelvenplan' && /(^|\s)dak(\s|$)/i.test(s))) kind = /(^|\s)dak(\s|$)/i.test(s) ? 'dakplan' : 'grondplan';
+    const lvm = /\(\s*([+-]\s*\d+(?:[.,]\d+)?)\s*m\s*\)/i.exec(s); const lv = lvm ? [null, String(parseFloat(lvm[1].replace(/\s/g, '').replace(',', '.')) * 100)] : /niv\.?\s*([+-]?\s*\d+(?:[.,]\d+)?)/i.exec(s);
+    const x = (t.x0 + x1) / 2, y = t.y;
+    // venster = tekening vlak boven de titel (of anders vlak eronder)
+    let best = null, bd = Infinity; for (const b of F.bl) { const B = b.bbox, h = B[3] - B[1]; if (!b.seeds.length || x < B[0] || x > B[2]) continue;
+      let d = y >= B[3] - 0.02 * h && y <= B[3] + 0.25 * h ? y - B[3] : y <= B[1] && y >= B[1] - 0.2 * h ? (B[1] - y) * 2 : Infinity; if (d < bd) { bd = d; best = b; } }
+    if (best && !out.some(o => o.blob === best)) out.push({ kind, level: lv ? parseFloat(lv[1].replace(/\s/g, '').replace(',', '.')) : (kind === 'dakplan' ? null : null), title: s, blob: best }); }
+  // asnamen per venster: een naam twee keer op dezelfde hoogte (links en rechts) = horizontale as, op dezelfde x (boven en onder) = verticale as
+  out.forEach(w => { const B = w.blob.bbox, bw = B[2] - B[0], bh = B[3] - B[1], pw = 0.25 * bw, ph = 0.15 * bh; const L = new Map(); const cx = (B[0] + B[2]) / 2, cy = (B[1] + B[3]) / 2;
+    for (const t of T) { if (!/^([A-Z]{1,2}\d?|\d{1,2}[a-z]?)$/.test(t.s)) continue; const x = (t.x0 + t.x1) / 2, y = t.y - t.h / 2; if (x < B[0] - pw || x > B[2] + pw || y < B[1] - ph || y > B[3] + ph) continue;
+      if (!L.has(t.s)) L.set(t.s, []); L.get(t.s).push({ x, y }); }
+    w.ax = new Map(); w.ay = new Map();
+    for (const [s, ps] of L) { let bx = null, by = null;
+      for (let a = 0; a < ps.length; a++) for (let b = a + 1; b < ps.length; b++) { const p = ps[a], q = ps[b];
+        if (Math.abs(p.x - q.x) < 0.02 * bw && Math.abs(p.y - q.y) > 0.5 * bh) { const d = Math.abs((p.y + q.y) / 2 - cy); if (!bx || d < bx.d) bx = { d, v: (p.x + q.x) / 2 }; }
+        if (Math.abs(p.y - q.y) < 0.02 * bh && Math.abs(p.x - q.x) > 0.5 * bw && Math.abs(p.x - q.x) < 1.6 * bw) { const d = Math.abs((p.x + q.x) / 2 - cx); if (!by || d < by.d) by = { d, v: (p.y + q.y) / 2 }; } }
+      if (bx && bx.v > B[0] - 0.05 * bw && bx.v < B[2] + 0.05 * bw) w.ax.set(s, bx.v); if (by && by.v > B[1] - 0.05 * bh && by.v < B[3] + 0.05 * bh) w.ay.set(s, by.v); } });
+  return out;
+}
+function winOffset(a, b) { const med = (v) => { v.sort((p, q) => p - q); return v.length ? v[Math.floor(v.length / 2)] : null; };
+  const dx = med([...a.ax.keys()].filter(k => b.ax.has(k)).map(k => a.ax.get(k) - b.ax.get(k))), dy = med([...a.ay.keys()].filter(k => b.ay.has(k)).map(k => a.ay.get(k) - b.ay.get(k)));
+  return dx == null || dy == null ? null : { dx, dy }; }
+// lager dak naast hogere delen: voetafdruk van dit niveau min alles wat hoger ligt (hogere niveaus en het dakplan)
+function lowerRoofTraces(win, wins) {
+  const F = S.__fb; const c = F.cell; const gw = Math.ceil(S.W / c) + 2, gh = Math.ceil(S.H / c) + 2; const N = gw * gh;
+  const foot = (w) => fillHoles(F.fb.blobMask(w.blob.id, 0, 0).mask, gw, gh);
+  const A = foot(win); const hi = new Uint8Array(N); let used = 0;
+  for (const w of wins) { if (w === win || w.kind === 'gewelvenplan') continue; if (!(w.kind === 'dakplan' || (w.level != null && win.level != null && w.level > win.level))) continue;
+    const o = winOffset(win, w); if (!o) continue; const di = Math.round(o.dx / c), dj = Math.round(o.dy / c); const M = foot(w); used++;
+    for (let p = 0; p < N; p++) if (M[p]) { const i = p % gw + di, j = Math.floor(p / gw) + dj; if (i >= 0 && j >= 0 && i < gw && j < gh) hi[j * gw + i] = 1; } }
+  if (!used) return null;
+  const ex = new Uint8Array(N); for (let p = 0; p < N; p++) ex[p] = A[p] && !hi[p] ? 1 : 0;
+  const ex2 = morph(morph(ex, gw, gh, 3, false), gw, gh, 3, true); // dunne randjes (muurdikte) weg
+  const parts = outlineMinus(ex2, hi, gw, gh, 1 / c, 5);
+  return parts.map(q => ({ closed: q.closed, pts: q.pts.map(p => ({ x: p.x - c, y: p.y - c })) }));
+}
+function levelSheetNote() {
+  if (S.kind !== 'pdf') return; const wins = sheetWindows(); const gp = wins.filter(w => w.kind === 'grondplan' && w.level != null && w.level > 0);
+  if (wins.length < 3 || !gp.length) return; S.__wins = wins.map(w => w.title + ' [' + w.ax.size + '/' + w.ay.size + ']');
+  const lv = [...new Set(wins.filter(w => w.level != null).map(w => w.level))].sort((a, b) => a - b);
+  const top = Math.max(...lv); const low = gp.filter(w => w.level < top).map(w => ({ w, r: lowerRoofTraces(w, wins) })).filter(o => o.r && o.r.length).map(o => Object.assign(o.w, { r: o.r }));
+  const dk = wins.find(w => w.kind === 'dakplan'); const onDk = dk && S.__bld === dk.blob;
+  modal(`<h3>Blad met meerdere plannen</h3>
+    <p>Op dit blad staan ${wins.length} tekeningen: ${wins.map(w => esc(w.title)).join(', ')}.</p>
+    <p>${onDk ? 'De app legde het hekwerk rondom op het <b>DAKPLAN</b> (hoogste dak).' : 'Kijk na of de app het juiste venster nam.'} De verdiepingen liggen op ${lv.map(v => '+' + v).join(', ')}.</p>
+    ${low.length ? `<p>Op ${low.map(w => esc(w.title)).join(', ')} ligt een lager dak naast de hogere delen (kantoren). Daar stopt het hekwerk tegen de hogere muur.</p>
+      ${low.map((w, i) => `<label style="display:block;margin:4px 0"><input type="checkbox" data-low="${i}"> Ook hekwerk op het lager dak van <b>${esc(w.title)}</b> <span class="mute">(${fmt(w.r.reduce((t, q) => { let L = 0; for (let k = 0; k + 1 < q.pts.length; k++) L += Math.hypot(q.pts[k + 1].x - q.pts[k].x, q.pts[k + 1].y - q.pts[k].y); return t + L; }, 0) * scaleXY().sx)} m)</span></label>`).join('')}` : ''}
+    <p class="mute" style="font-size:12px">Twijfel over de hoogtes? Vraag een snedeplan en open het met Snedeplan erbij.</p>
+    <button class="prim" id="lvOk">OK</button>`);
+  $('lvOk').onclick = () => { let n = 0, miss = [];
+    document.querySelectorAll('#modalCard [data-low]').forEach(cb => { if (!cb.checked) return; const w = low[Number(cb.dataset.low)]; const r = w.r;
+      if (!r || !r.length) { miss.push(w.title); return; }
+      r.forEach(q => { newTrace(q.pts, q.closed); const t = P().traces[P().traces.length - 1]; t.level = w.level; if (!q.closed) t.start = t.end = 'Muur - zonder eindstuk'; n++; }); });
+    closeModal(); if (n) { save(); refreshSide(); draw(); }
+    if (n || miss.length) setHint(`${n} tracé(s) op het lager dak gelegd, gestopt tegen de hogere delen.${miss.length ? ' Niet gelukt voor ' + miss.join(', ') + ': klik daar met Automatisch tracé.' : ''} Kijk ze na.`); };
+}
+function fillCover(fbf, blob, color, cell) {
+  if (!S.lowCv) return 1; if (!S.lowPx) S.lowPx = S.lowCv.getContext('2d').getImageData(0, 0, S.lowCv.width, S.lowCv.height).data;
+  const { mask } = fbf.blobMask(blob.id, 0, 0); const gw = Math.ceil(S.W / cell) + 2; const lz = S.lowZ, cw = S.lowCv.width, ch = S.lowCv.height;
+  const R = parseInt(color.slice(1, 3), 16), G = parseInt(color.slice(3, 5), 16), B = parseInt(color.slice(5, 7), 16);
+  let n = 0, hit = 0; const step = Math.max(1, Math.floor(mask.length / 4000));
+  for (let p = 0; p < mask.length; p += step) { if (!mask[p]) continue; const i = p % gw, j = Math.floor(p / gw); const x = Math.round((i - 0.5) * cell * lz), y = Math.round((j - 0.5) * cell * lz); if (x < 0 || y < 0 || x >= cw || y >= ch) continue;
+    const q = 4 * (y * cw + x); n++; if (Math.abs(S.lowPx[q] - R) + Math.abs(S.lowPx[q + 1] - G) + Math.abs(S.lowPx[q + 2] - B) < 90) hit++; }
+  return n ? hit / n : 1;
+}
 function zoomTo(bb) { const r = stage.getBoundingClientRect(); const w = bb[2] - bb[0], h = bb[3] - bb[1]; const z = Math.min(r.width / (w * 1.25), r.height / (h * 1.25)); S.view.z = z; S.view.ox = r.width / 2 - (bb[0] + w / 2) * z; S.view.oy = r.height / 2 - (bb[1] + h / 2) * z; applyView(); }
 function runAuto(w, how) {
   if (!S.W) return;
@@ -2611,7 +2869,7 @@ function runAuto(w, how) {
   if (how !== 'blob' && S.auto.pre) delete S.auto.pre;
   if (w) S.auto.seeds.push({ x: w.x, y: w.y });
   const seeds = S.auto.seeds; if (!seeds.length && !S.auto.pre) return;
-  const sc = scaleXY(); const big = Math.max(S.W, S.H);
+  const sc = scaleXY(); buildChainA(); const big = Math.max(S.W, S.H);
   let cell = sc ? 0.04 / sc.sx : big / 2500; cell = Math.max(cell, big / 4000); if (S.auto.pre) cell = S.auto.pre.cell;
   setHint('Dakrand zoeken…');
   const isPdf = S.kind === 'pdf';
@@ -2622,16 +2880,16 @@ function runAuto(w, how) {
   const ok = (i) => S.snapOn[S.sty[i]] && S.styles[S.sty[i]].kind === 's' && !(S.frame && S.frame[i]);
   for (const m of lens) {
     minLen = m * u;
-    r = autoTraceRegion({ chain: S.chain, W: S.W, H: S.H, cell, seeds, pre: S.auto.pre, segs: isPdf ? S.segs : null, sty: S.sty, minLen, useStyle: ok, img: isPdf ? null : S.img, minObstArea: 0.15 * u * u });
+    r = autoTraceRegion({ chain: S.chainA, W: S.W, H: S.H, cell, seeds, pre: S.auto.pre, segs: isPdf ? S.segs : null, sty: S.sty, minLen, useStyle: ok, img: isPdf ? null : S.img, minObstArea: 0.15 * u * u });
     if (r.ok) break;
   }
   if (!r.ok) { if (how === 'add' && w) seeds.pop(); refreshSide(); draw(); setHint(r.why === 'leak' ? 'Geen gesloten dakrand gevonden rond dit punt: de rand heeft een opening of je klikte buiten het dak. Klik op een andere plek op het dak, of klik het tracé zelf.' : 'Hier is geen dakvlak gevonden. Klik op een vrije plek midden op het dak.'); return; }
   let poly = r.poly; S.__raw = poly.map(q => [Math.round(q.x), Math.round(q.y)]);
-  if (isPdf) { const s = S.segs; poly = refineOnLines(poly, s, (x, y, R) => segsNear(x, y, R), (i) => ok(i) && (Math.hypot(s[4*i+2] - s[4*i], s[4*i+3] - s[4*i+1]) >= minLen || (S.chain && S.chain[i] >= minLen)), cell * 3); }
+  if (isPdf) { const s = S.segs; poly = refineOnLines(poly, s, (x, y, R) => segsNear(x, y, R), (i) => ok(i) && (Math.hypot(s[4*i+2] - s[4*i], s[4*i+3] - s[4*i+1]) >= minLen || (S.chainA && S.chainA[i] >= minLen)), cell * 3); }
   if (isPdf && S.chain && S.chain.merged.length) { const M = S.chain.merged, nm = M.length / 4; const all = []; for (let i = 0; i < nm; i++) all.push(i);
     poly = refineOnLines(poly, M, () => all, (i) => Math.hypot(M[4*i+2] - M[4*i], M[4*i+3] - M[4*i+1]) >= Math.max(minLen, 0.5 * u), cell * 3); }
   poly = S.auto.pre ? cleanPoly(poly, 0.5 * u, 0.3 * u) : cleanPoly(poly, 0.15 * u, cell * 1.2);
-  const inside = isPdf && $('chkOuter').checked ? footprintTest({ chain: S.chain, W: S.W, H: S.H, cell, segs: S.segs, sty: S.sty, useStyle: (i) => ok(i) && !(S.auto.noDim && S.auto.noDim[i]), minLen }) : null;
+  const inside = isPdf && $('chkOuter').checked ? footprintTest({ chain: S.chainA, W: S.W, H: S.H, cell, segs: S.segs, sty: S.sty, useStyle: (i) => ok(i) && !(S.auto.noDim && S.auto.noDim[i]), minLen }) : null;
   Object.assign(S.auto, { poly, r, u, cell, inside, skipNotch: new Set(), skipObst: new Set(), ms: Math.round(performance.now() - t0) });
   buildAuto();
   const ob = S.auto.obstacles || [];
@@ -2745,6 +3003,10 @@ function findShortSide(text) {
 // Foto of screenshot: getekende lijn zoeken, tracé leggen en schaal zetten met een lengte uit de mail
 function autoImageTrace() {
   if (S.kind !== 'img' || !S.img || P().traces.length) return false;
+  S.fill = null; S.dimChain = null; S.dimUnit = null;
+  // plan met ingekleurde dakvlakken (veel wit, grote egale kleurvlakken): rond het felste vlak, de rest vragen
+  let cr = null; try { cr = colorRegions(S.img, 800); } catch (e) { console.error(e); }
+  if (cr && cr.white > 0.3 && cr.regions.length && cr.regions[0].frac > 0.04 && cr.regions[0].sat >= 0.3) return autoFillTrace(cr); // luchtfoto: weinig wit, flauwe kleuren
   let r = null; try { r = detectDrawnLine(S.img, 1400); } catch (e) { console.error(e); }
   if (!r) return false;
   const t = newTrace(r.pts, r.closed); S.imgLine = r;
@@ -2760,22 +3022,115 @@ function autoImageTrace() {
   setMode('edit');
   if (p.preset || (p.cals.length && !p.cals[0].auto)) { setHint('Tracé gelegd op de getekende lijn.'); return true; }
   setHint('Tracé gelegd op de getekende lijn. Maten op de foto lezen…');
-  ocrImageLengths(S.img).then(words => {
+  ocrImageLengths(S.img).then(async words => {
     S.ocrWords = words; addOcrCandidates(words, segs, totPx); applyImgScale();
+    if (!scaleXY()) { // geen lengte op de foto: maatgetallen van een plan proberen
+      try { const w2 = await ocrImageLengths(S.img, { thr: 110, psm: 11, size: 2800 }); S.ocrWords = words.concat(w2); S.dimChain = dimChainScale(w2); } catch (e) { console.error(e); }
+      if (S.dimChain) return scaleAsk(); }
     if (!scaleXY()) imageTraceInfo();
     else setHint(imgScaleMsg());
   }).catch(e => { console.error(e); if (!scaleXY()) imageTraceInfo(); else setHint(imgScaleMsg() + ' (Maten op de foto lezen lukte niet.)'); });
   return true;
 }
+// Plan met ingekleurde vlakken: het felste vlak (bv. rode arcering = hoogste dak) krijgt hekwerk rondom; de andere vlakken worden gevraagd.
+function autoFillTrace(cr) {
+  const top = cr.regions[0]; const poly = maskOutline(top.mask, cr.w, cr.h, cr.s, 1.5); if (!poly || poly.length < 3) return false;
+  S.fill = { cr, top, others: cr.regions.slice(1).filter(r => r.frac > 0.02), on: {} };
+  newTrace(poly, true); const t = P().traces[P().traces.length - 1]; t.fill = top.name;
+  setMode('edit'); setHint(`Tracé rond het ${ADJ[top.name]} vlak (hoogste dak). Maten op het plan lezen…`);
+  ocrImageLengths(S.img, { thr: 110, psm: 11, size: 2800 }).then(w => { S.ocrWords = w; S.dimChain = dimChainScale(w); scaleAsk(); try { ladderNote(); } catch (e) {} })
+    .catch(e => { console.error(e); S.dimChain = null; scaleAsk(); });
+  return true;
+}
+const ADJ = { rood: 'rode', geel: 'gele', groen: 'groene', cyaan: 'cyaan', blauw: 'blauwe', paars: 'paarse' };
+function regWhere(r) { const F = S.fill; const cr = F.cr; let sx = 0, sy = 0, n = 0; for (let p = 0; p < r.mask.length; p++) if (r.mask[p]) { sx += p % cr.w; sy += Math.floor(p / cr.w); n++; }
+  const x = sx / n / cr.w, y = sy / n / cr.h; const v = y < 0.4 ? 'boven' : y > 0.6 ? 'onder' : ''; const h = x < 0.4 ? 'links' : x > 0.6 ? 'rechts' : ''; return (v || h) ? '(' + [v && v + 'aan', h].filter(Boolean).join(' ') + ')' : '(midden)'; }
+const UNIT_M = { mm: 0.001, cm: 0.01, m: 1 };
+function setDimCal(unit) { const d = S.dimChain; if (!d) return; S.dimUnit = unit; const p = P(); p.preset = null; p.cals = [{ a: d.a, b: d.b, m: d.sum * UNIT_M[unit], auto: 'maat', unit }]; save(); refreshSide(); draw(); }
+function traceBox(t, sc) { const xs = t.pts.map(q => q.x * sc.sx), ys = t.pts.map(q => q.y * sc.sy); return [Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)]; }
+// Vraag na het automatisch lezen: welke maat heeft de app gelezen (met preview), wat betekenen de getallen, en welke vlakken krijgen hekwerk
+function scaleAsk() {
+  const d = S.dimChain, F = S.fill; const p = P();
+  if (d && !(p.cals.length && !p.cals[0].auto)) setDimCal(S.dimUnit || d.guess);
+  const t0 = p.traces[0];
+  const sizeFor = (u) => { if (!d || !t0) return ''; const k = d.sum * UNIT_M[u] / Math.hypot(d.b.x - d.a.x, d.b.y - d.a.y); const sc = { sx: k, sy: k }; const [bw, bh] = traceBox(t0, sc); const L = pieces(t0, sc).reduce((x, q) => x + q.len, 0); return `dak ${fmt(bw)} × ${fmt(bh)} m, tracé ${fmt(L)} m`; };
+  let crop = '';
+  if (d) { const xs = d.words.flatMap(w => [w.x - w.w / 2, w.x + w.w / 2]), ys = d.words.flatMap(w => [w.y - w.h / 2, w.y + w.h / 2]);
+    const pad = 25, x0 = Math.max(0, Math.min(...xs) - pad), y0 = Math.max(0, Math.min(...ys) - pad), x1 = Math.min(S.img.naturalWidth, Math.max(...xs) + pad), y1 = Math.min(S.img.naturalHeight, Math.max(...ys) + pad);
+    const cv = document.createElement('canvas'); const f = Math.min(1.5, 640 / (x1 - x0)); cv.width = Math.round((x1 - x0) * f); cv.height = Math.round((y1 - y0) * f); const cx = cv.getContext('2d');
+    cx.drawImage(S.img, x0, y0, x1 - x0, y1 - y0, 0, 0, cv.width, cv.height); cx.strokeStyle = '#e0611a'; cx.lineWidth = 2;
+    d.words.forEach(w => cx.strokeRect((w.x - w.w / 2 - x0 - 3) * f, (w.y - w.h / 2 - y0 - 3) * f, (w.w + 6) * f, (w.h + 6) * f));
+    crop = cv.toDataURL('image/png'); }
+  const u = S.dimUnit || (d && d.guess);
+  const unitRow = (uu, lab) => `<label style="display:block;margin:3px 0;cursor:pointer"><input type="radio" name="dimU" value="${uu}" ${u === uu ? 'checked' : ''}> ${lab} <span class="mute">→ ${sizeFor(uu)}</span></label>`;
+  const regRow = (r, i) => `<label style="display:block;margin:4px 0;cursor:pointer"><input type="checkbox" data-reg="${i}" ${F.on[i] ? 'checked' : ''}> <span style="display:inline-block;width:14px;height:14px;vertical-align:middle;border:1px solid #999;background:rgb(${r.rgb.join(',')})"></span> Het <b>${ADJ[r.name]}</b> vlak ${regWhere(r)} ook beveiligen <span class="mute">(lager dak, terras of groendak: hekwerk aan de buitenrand, stopt tegen het hogere dak)</span></label>`;
+  modal(`<h3>Plan gelezen: kijk dit even na</h3>
+    ${F ? `<div class="box"><b>1. Welk dak krijgt hekwerk?</b>
+      <p style="margin:4px 0"><span style="display:inline-block;width:14px;height:14px;vertical-align:middle;border:1px solid #999;background:rgb(${F.top.rgb.join(',')})"></span> Het <b>${ADJ[F.top.name]}</b> vlak is het felst ingekleurd: de app neemt dat als het hoogste dak en zet er hekwerk <b>rondom</b>.</p>
+      ${F.others.length ? F.others.map(regRow).join('') : ''}
+      <p class="mute" style="font-size:12px;margin:4px 0">Klopt het niet (ander vlak hoger, deel zonder hekwerk)? Pas het tracé aan of vraag een snedeplan.</p></div>` : ''}
+    <div class="box"><b>${F ? '2' : '1'}. Schaal</b>
+      ${d ? `<p style="margin:4px 0">De app leest deze maten op het plan: <b>${d.chain.map(w => w.v).join(' · ')}</b> (${d.n} maten komen overeen).</p>
+        <img src="${crop}" style="max-width:100%;border:1px solid var(--line);border-radius:4px">
+        <p style="margin:6px 0 2px">Wat betekenen deze getallen? <span class="mute">(op architectenplannen meestal cm)</span></p>
+        ${unitRow('cm', 'centimeter (260 = 2,60 m)')}${unitRow('mm', 'millimeter (260 = 0,26 m)')}${unitRow('m', 'meter (260 = 260 m)')}`
+      : `<p class="warn" style="margin:4px 0">De app kon geen maten lezen op het plan.</p>`}
+      <p style="margin:6px 0 2px">${d ? 'Klopt het niet? ' : ''}Duid zelf een maat aan: klik op het begin en het einde van een maatlijn en typ het getal dat erbij staat (je kiest daarna cm, mm of m).</p>
+      <button id="saCal">Zelf een maat aanduiden</button></div>
+    <div class="row" style="margin-top:8px"><button class="prim" id="saOk" ${d || scaleXY() ? '' : 'disabled'}>Klopt, verder rekenen</button><button onclick="closeModal()">Sluiten</button></div>`);
+  setHint(imgScaleMsg2());
+  document.querySelectorAll('#modalCard input[name=dimU]').forEach(r => r.onchange = () => { setDimCal(r.value); setHint(imgScaleMsg2()); });
+  document.querySelectorAll('#modalCard [data-reg]').forEach(c => c.onchange = () => { F.on[c.dataset.reg] = c.checked; applyFillRegions(); setHint(imgScaleMsg2()); });
+  $('saCal').onclick = () => { closeModal(); setMode('cal'); };
+  $('saOk').onclick = () => { closeModal(); setHint(imgScaleMsg2()); };
+}
+function imgScaleMsg2() { const sc = scaleXY(); if (!sc) return 'Nog geen schaal: duid een maat aan (K).'; const L = P().traces.reduce((x, t) => x + pieces(t, sc).reduce((y, q) => y + q.len, 0), 0); return `Schaal: ${sc.src}. Totaal tracé ${fmt(L)} m. Kijk de hoeken en uiteinden na.`; }
+// lagere vlakken die ook hekwerk krijgen: buitenrand, onderbroken waar ze tegen het hogere vlak liggen
+function applyFillRegions() {
+  const F = S.fill; if (!F) return; const p = P(); const cr = F.cr;
+  p.traces = p.traces.filter(t => !t.fillLow);
+  F.others.forEach((r, i) => { if (!F.on[i]) return;
+    const parts = outlineMinus(r.mask, F.top.mask, cr.w, cr.h, cr.s, 8);
+    parts.forEach(q => { newTrace(q.pts, q.closed); const t = p.traces[p.traces.length - 1]; t.fillLow = r.name; if (!q.closed) t.start = t.end = 'Muur - zonder eindstuk'; }); });
+  save(); refreshSide(); draw();
+}
 // Tekstherkenning (tesseract.js, draait lokaal in de browser; de bestanden staan naast de app in ocr/)
 let ocrWorker = null;
-async function ocrImageLengths(img) {
+async function ocrImageLengths(img, o) {
+  o = o || {};
   if (!window.Tesseract) await new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = 'ocr/tesseract.min.js'; sc.onload = res; sc.onerror = () => rej(new Error('ocr niet beschikbaar')); document.head.appendChild(sc); });
   if (!ocrWorker) ocrWorker = await Tesseract.createWorker('eng', 1, { workerPath: new URL('ocr/worker.min.js', location.href).href, corePath: new URL('ocr/', location.href).href, langPath: new URL('ocr/', location.href).href, gzip: true, workerBlobURL: false });
-  const W0 = img.naturalWidth, H0 = img.naturalHeight; const f = Math.min(3, Math.max(1, 2400 / Math.max(W0, H0)));
+  const W0 = img.naturalWidth, H0 = img.naturalHeight; const f = Math.min(3, Math.max(1, (o.size || 2400) / Math.max(W0, H0)));
   const cv = document.createElement('canvas'); cv.width = Math.round(W0 * f); cv.height = Math.round(H0 * f); const cx = cv.getContext('2d'); cx.imageSmoothingQuality = 'high'; cx.drawImage(img, 0, 0, cv.width, cv.height);
+  // plan: enkel donkere tekst houden (gekleurde vlakken en lichte lijnen weg), losse woorden zoeken
+  if (o.thr) { const d = cx.getImageData(0, 0, cv.width, cv.height); const a = d.data; for (let i = 0; i < a.length; i += 4) { const v = Math.max(a[i], a[i + 1], a[i + 2]) < o.thr ? 0 : 255; a[i] = a[i + 1] = a[i + 2] = v; } cx.putImageData(d, 0, 0); }
+  await ocrWorker.setParameters({ tessedit_pageseg_mode: String(o.psm || 3) });
   const r = await ocrWorker.recognize(cv);
-  return (r.data.words || []).map(w => ({ t: w.text, c: w.confidence, x: (w.bbox.x0 + w.bbox.x1) / 2 / f, y: (w.bbox.y0 + w.bbox.y1) / 2 / f, line: w.line && w.line.text }));
+  return (r.data.words || []).map(w => ({ t: w.text, c: w.confidence, x: (w.bbox.x0 + w.bbox.x1) / 2 / f, y: (w.bbox.y0 + w.bbox.y1) / 2 / f, w: (w.bbox.x1 - w.bbox.x0) / f, h: (w.bbox.y1 - w.bbox.y0) / f, line: w.line && w.line.text }));
+}
+// Maatketting op een plan lezen: getallen naast elkaar op één maatlijn (bv. 101 | 268 | 388). De afstand tussen 2 getallen
+// = de helft van beide maten samen. Geeft { k (pixels per eenheid), words, a, b, sum, guess } of null.
+function dimChainScale(words) {
+  const nums = words.filter(w => /^\d{2,5}$/.test(w.t) && w.c >= 60).map(w => ({ ...w, v: Number(w.t) })).filter(w => w.v >= 10);
+  const pairs = [];
+  nums.forEach((a, i) => {
+    let best = null;
+    nums.forEach((b, j) => { if (i === j) return; const dx = b.x - a.x, dy = b.y - a.y; if (dx <= 0 || Math.abs(dy) > Math.max(a.h || 10, 6) * 1.6 || Math.abs(dy) > dx * 0.15) return; const d = Math.hypot(dx, dy); if (!best || d < best.d) best = { j, d }; });
+    if (best) { const b = nums[best.j]; if (best.d < ((a.w || 0) + (b.w || 0)) / 2 + 2) return; pairs.push({ i, j: best.j, d: best.d, k: best.d / ((a.v + b.v) / 2) }); }
+  });
+  if (pairs.length < 2) return null;
+  // grootste groep pixels-per-eenheid die binnen 4 % overeenkomt
+  let bestG = null; pairs.forEach(p => { const g = pairs.filter(q => Math.abs(q.k / p.k - 1) < 0.04); if (!bestG || g.length > bestG.length) bestG = g; });
+  if (bestG.length < 2) return null;
+  const ks = bestG.map(p => p.k).sort((x, y) => x - y); const k = ks[Math.floor(ks.length / 2)];
+  // langste aaneengesloten ketting voor de kalibratielijn
+  const next = new Map(bestG.map(p => [p.i, p.j])); const isTarget = new Set(bestG.map(p => p.j)); let chain = [];
+  bestG.forEach(p => { if (isTarget.has(p.i)) return; const c = [p.i]; let x = p.i; while (next.has(x) && c.length < 50) { x = next.get(x); c.push(x); } if (c.length > chain.length) chain = c; });
+  const cw = chain.map(i => nums[i]); const A = cw[0], B = cw[cw.length - 1];
+  const sum = A.v / 2 + cw.slice(1, -1).reduce((t, w) => t + w.v, 0) + B.v / 2;
+  const used = [...new Set(bestG.flatMap(p => [p.i, p.j]))].map(i => nums[i]);
+  const vals = used.map(w => w.v); const guess = Math.max(...vals) >= 10000 ? 'mm' : 'cm';
+  return { k, words: used, chain: cw, a: { x: A.x, y: A.y }, b: { x: B.x, y: B.y }, sum, guess, n: bestG.length };
 }
 // Lengtes uit de herkende tekst: een getal met m/meter erbij, of naast "Lengte/Length/Afstand/Distance" = totale lengte van de getekende lijn
 function addOcrCandidates(words, segs, totPx) {
@@ -2909,16 +3264,23 @@ function dimFromText(t) {
 // ---------- kalibratie ----------
 function askCal(c) {
   const px = Math.hypot(c.b.x - c.a.x, c.b.y - c.a.y);
-  modal(`<h3>Schaal instellen</h3><p>Welke echte lengte heeft deze maat? Typ in meter (bv. <b>40,35</b>) of in millimeter (bv. <b>40350</b>, alles boven 500 wordt als mm gelezen).</p>
-    <input type="text" id="calIn" autofocus placeholder="bv. 40,35">
+  modal(`<h3>Schaal instellen</h3><p>Typ het getal dat bij deze maat staat, zoals op het plan (bv. <b>260</b> of <b>40,35</b>), en kies wat het betekent.</p>
+    <input type="text" id="calIn" autofocus placeholder="bv. 260">
+    <div class="row" style="margin-top:6px" id="calU"><label><input type="radio" name="calU" value="cm"> cm</label><label><input type="radio" name="calU" value="mm"> mm</label><label><input type="radio" name="calU" value="m"> m</label> <b id="calRes" style="margin-left:8px"></b></div>
+    <div class="mute" style="font-size:12px">Architectenplannen staan meestal in cm (260 = 2,60 m), stabiliteitsplannen in mm (2600 = 2,60 m).</div>
     ${S.mailLengths.length ? '<div class="row" style="margin-top:6px"><span class="mute">Uit de mail:</span> ' + S.mailLengths.map(v => `<button data-ml="${v}">${fmt(v)} m</button>`).join(' ') + '</div>' : ''}
     <div class="row" style="margin-top:10px"><button class="prim" id="calOk">Bewaren</button><button id="calNo">Annuleren</button></div>`);
   const inp = $('calIn'); setTimeout(() => inp.focus(), 30);
-  document.querySelectorAll('#modalCard [data-ml]').forEach(b => b.onclick = () => { inp.value = fmt(Number(b.dataset.ml)); inp.focus(); });
+  let userU = false; const radios = [...document.querySelectorAll('#modalCard input[name=calU]')];
+  const guessU = (txt, v) => /[.,]/.test(txt) || v <= 50 ? 'm' : v >= 10000 ? 'mm' : (S.kind === 'img' || v <= 500) ? 'cm' : 'mm';
+  const upd = () => { const txt = inp.value.replace(/\s/g, ''); const v = parseFloat(txt.replace(',', '.')); if (!(v > 0)) { $('calRes').textContent = ''; return; }
+    if (!userU) radios.forEach(r => r.checked = r.value === guessU(txt, v)); const u = (radios.find(r => r.checked) || {}).value || 'm'; $('calRes').textContent = '= ' + fmt(v * UNIT_M[u]) + ' m'; };
+  inp.oninput = upd; radios.forEach(r => r.onchange = () => { userU = true; upd(); });
+  document.querySelectorAll('#modalCard [data-ml]').forEach(b => b.onclick = () => { inp.value = fmt(Number(b.dataset.ml)); radios.forEach(r => r.checked = r.value === 'm'); userU = true; upd(); inp.focus(); });
   const ok = () => {
     let v = parseFloat(inp.value.replace(/\s/g, '').replace(',', '.'));
     if (!(v > 0)) { inp.style.borderColor = 'red'; return; }
-    if (v > 500) v = v / 1000;
+    const u = (radios.find(r => r.checked) || {}).value || guessU(inp.value, v); v = v * UNIT_M[u];
     const p = P(); if (p.cals.length >= 2) p.cals.shift();
     p.cals.push({ a: c.a, b: c.b, m: v }); S.cal = null; closeModal(); save(); refreshSide(); draw();
     const dev = calDeviation();
@@ -3587,7 +3949,7 @@ window.addEventListener('resize', resize);
 resize(); setMode('auto'); refreshSide();
 try { const d = JSON.parse(localStorage.getItem('evo-meter::0') || 'null'); if (d && d.manual) { S.manual = d.manual; refreshSide(); } } catch (e) {}
 window.__S = S; // voor testen
-window.__api = { hekwerkGeom, calcOpts, drawSysKey, openFile, showPage, newTrace, pieces, excelRows, exportPdf, scaleXY, followFrom, snap, setMode, refreshSide, fit, P, autoFindRoof, addLowerRoof, applyLevel, deleteVertex };
+window.__api = { sheetWindows: () => sheetWindows(), hekwerkGeom, calcOpts, drawSysKey, openFile, showPage, newTrace, pieces, excelRows, exportPdf, scaleXY, followFrom, snap, setMode, refreshSide, fit, P, autoFindRoof, addLowerRoof, applyLevel, deleteVertex };
 </script>
 </body>
 </html>
