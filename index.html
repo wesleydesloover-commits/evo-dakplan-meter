@@ -943,6 +943,70 @@ function findLadders(segs, u) {
 // "valbeveiliging" alleen is te ruim (kan ook een lijnsysteem zijn, of een regel in de wijzigingslijst): niet als trefwoord
 const MARK_RE = /(in|neer|op)klapba|dakrandbeveilig|randbeveilig|leuningwerk|hekwerk|collectieve\s*bevei|garde.?corps/i;
 const MARK_TABLE_RE = /^(wijziging|revisie|index|datum|getekend|gezien|opdrachtgever|prijsvraag|update)/i;
+function chainCluster(segs, idx, best, gap, used, u) {
+    const inC = new Set([best]); const q = [best];
+    const ep = (i) => [[segs[4 * i], segs[4 * i + 1]], [segs[4 * i + 2], segs[4 * i + 3]]];
+    while (q.length) { const i = q.pop(); const E = ep(i);
+      for (const j of idx) { if (inC.has(j)) continue; const F = ep(j); let ok = false;
+        for (const a of E) { for (const b of F) if (Math.hypot(a[0] - b[0], a[1] - b[1]) <= gap) { ok = true; break; } if (ok) break; }
+        if (ok) { inC.add(j); q.push(j); } } }
+    // ketting maken: telkens het dichtste vrije eindpunt
+    const pool = [...inC]; pool.forEach(i => used[i] = 1);
+    const left = new Set(pool); let chain = [];
+    const take = (i, rev) => { left.delete(i); const E = ep(i); return rev ? [E[1], E[0]] : E; };
+    let cur = take(pool[0], false); chain = [cur[0], cur[1]];
+    const grow = (front) => { for (;;) { const tip = front ? chain[0] : chain[chain.length - 1]; let bj = -1, br = false, bdd = gap;
+        for (const j of left) { const F = ep(j); const d0 = Math.hypot(F[0][0] - tip[0], F[0][1] - tip[1]), d1 = Math.hypot(F[1][0] - tip[0], F[1][1] - tip[1]);
+          if (d0 < bdd) { bdd = d0; bj = j; br = false; } if (d1 < bdd) { bdd = d1; bj = j; br = true; } }
+        if (bj < 0) return; const E = take(bj, br);
+        if (front) chain.unshift(E[1], E[0]); else chain.push(E[0], E[1]); } };
+    grow(false); grow(true);
+    let pts = chain.map(p => ({ x: p[0], y: p[1] }));
+    // rondgaand: zodra de ketting terug bij het begin komt, afsluiten (dubbel getekende stukken niet nog eens)
+    { let run = 0; for (let k = 1; k < pts.length; k++) { run += Math.hypot(pts[k].x - pts[k - 1].x, pts[k].y - pts[k - 1].y);
+        if (run > 8 * gap && k < pts.length - 1 && Math.hypot(pts[k].x - pts[0].x, pts[k].y - pts[0].y) <= gap) { pts = pts.slice(0, k + 1); break; } } }
+    let L = 0; for (let k = 1; k < pts.length; k++) L += Math.hypot(pts[k].x - pts[k - 1].x, pts[k].y - pts[k - 1].y);
+    if (L < 3 * u) return null;
+    const closed = Math.hypot(pts[0].x - pts[pts.length - 1].x, pts[0].y - pts[pts.length - 1].y) <= gap * 1.5;
+    let poly = closed ? dpClosed(pts, 0.15 * u) : dpOpen(pts, 0.15 * u);
+    if (closed) poly = cleanPoly(poly, 0.3 * u, 0.1 * u);
+    poly = squareJogs(poly, closed, 1.0 * u);
+  return { poly, closed, L };
+}
+// dikke getekende lijnen sluiten in de hoeken niet precies aan: een mini-stukje tussen 2 lange lijnen wordt een echte hoek
+function squareJogs(p, closed, minLen) {
+  p = p.slice(); let ch = true;
+  while (ch && p.length >= 4) { ch = false; const n = p.length; const m = closed ? n : n - 1;
+    for (let i = 0; i < m; i++) { const ia = closed ? (i - 1 + n) % n : i - 1, ib = (i + 1) % n, ic = closed ? (i + 2) % n : i + 2;
+      if (ia < 0 || ic >= n || (!closed && ib >= n)) continue;
+      const A = p[ia], B = p[i], C = p[ib], D = p[ic]; const lj = Math.hypot(C.x - B.x, C.y - B.y);
+      if (lj >= minLen || Math.hypot(B.x - A.x, B.y - A.y) < 2 * minLen || Math.hypot(D.x - C.x, D.y - C.y) < 2 * minLen) continue;
+      const r = { x: B.x - A.x, y: B.y - A.y }, s = { x: D.x - C.x, y: D.y - C.y }; const den = r.x * s.y - r.y * s.x;
+      if (Math.abs(den) < 0.2 * Math.hypot(r.x, r.y) * Math.hypot(s.x, s.y)) continue;
+      const t = ((C.x - A.x) * s.y - (C.y - A.y) * s.x) / den; const X = { x: A.x + r.x * t, y: A.y + r.y * t };
+      if (Math.hypot(X.x - B.x, X.y - B.y) > 2 * minLen) continue;
+      if (ib > i) p.splice(i, 2, X); else { p.splice(i, 1, X); p.splice(ib, 1); }
+      ch = true; break; } }
+  return p;
+}
+// Met de hand ingetekend hekwerk zonder label: een dikke lijn in een felle kleur (veel dikker dan de tekening zelf), lang genoeg.
+function markupTraces(opts) {
+  const { segs, sty, styles, u } = opts; const out = []; if (!segs || !segs.length) return out;
+  const sat = (c) => { const r = parseInt(c.slice(1, 3), 16), g = parseInt(c.slice(3, 5), 16), b = parseInt(c.slice(5, 7), 16); return Math.max(r, g, b) - Math.min(r, g, b); };
+  // gewone lijndikte van de tekening (gewogen naar lengte)
+  const ws = styles.filter(st => st.kind === 's' && st.length > 0).sort((p, q) => p.width - q.width); const tot = ws.reduce((t, st) => t + st.length, 0);
+  let acc = 0, wMed = 1; for (const st of ws) { acc += st.length; if (acc >= tot / 2) { wMed = st.width; break; } }
+  const n = sty.length; const used = new Uint8Array(n);
+  styles.forEach((st, si) => {
+    if (st.kind !== 's' || sat(st.color) < 90 || st.width < Math.max(1.5, 4 * wMed, 0.1 * u) || st.length / u < 15) return;
+    const idx = []; for (let i = 0; i < n; i++) if (sty[i] === si) idx.push(i);
+    for (;;) { const best = idx.filter(i => !used[i]).sort((p, q) => Math.hypot(segs[4 * q + 2] - segs[4 * q], segs[4 * q + 3] - segs[4 * q + 1]) - Math.hypot(segs[4 * p + 2] - segs[4 * p], segs[4 * p + 3] - segs[4 * p + 1]))[0];
+      if (best === undefined) break;
+      const cc = chainCluster(segs, idx, best, Math.max(1.0 * u, 2 * st.width), used, u); used[best] = 1; if (!cc || cc.L / u < 5) continue;
+      out.push({ pts: cc.poly, closed: cc.closed, label: 'dikke ' + st.color + ' lijn', markup: true, klap: false, color: st.color, len: cc.L / u }); }
+  });
+  return out;
+}
 function markerTraces(opts) {
   const { segs, sty, styles, texts, u } = opts; const out = [];
   if (!texts || !texts.length || !segs || !segs.length) return out;
@@ -977,32 +1041,7 @@ function markerTraces(opts) {
       for (const i of loc) { let m = Infinity; for (const j of loc) { if (j === i) continue; for (const [ax, ay] of [[segs[4 * i], segs[4 * i + 1]], [segs[4 * i + 2], segs[4 * i + 3]]]) for (const [bx, by] of [[segs[4 * j], segs[4 * j + 1]], [segs[4 * j + 2], segs[4 * j + 3]]]) m = Math.min(m, Math.hypot(ax - bx, ay - by)); } if (m < Infinity) gs.push(m); }
       gs.sort((p, q) => p - q); const g0 = gs.length ? gs[Math.floor(gs.length * 0.75)] : 0.3 * u;
       gap = Math.max(0.1 * u, Math.min(1.2 * u, 2.5 * g0 + 0.02 * u)); }
-    const inC = new Set([best]); const q = [best];
-    const ep = (i) => [[segs[4 * i], segs[4 * i + 1]], [segs[4 * i + 2], segs[4 * i + 3]]];
-    while (q.length) { const i = q.pop(); const E = ep(i);
-      for (const j of idx) { if (inC.has(j)) continue; const F = ep(j); let ok = false;
-        for (const a of E) { for (const b of F) if (Math.hypot(a[0] - b[0], a[1] - b[1]) <= gap) { ok = true; break; } if (ok) break; }
-        if (ok) { inC.add(j); q.push(j); } } }
-    // ketting maken: telkens het dichtste vrije eindpunt
-    const pool = [...inC]; pool.forEach(i => used[i] = 1);
-    const left = new Set(pool); let chain = [];
-    const take = (i, rev) => { left.delete(i); const E = ep(i); return rev ? [E[1], E[0]] : E; };
-    let cur = take(pool[0], false); chain = [cur[0], cur[1]];
-    const grow = (front) => { for (;;) { const tip = front ? chain[0] : chain[chain.length - 1]; let bj = -1, br = false, bdd = gap;
-        for (const j of left) { const F = ep(j); const d0 = Math.hypot(F[0][0] - tip[0], F[0][1] - tip[1]), d1 = Math.hypot(F[1][0] - tip[0], F[1][1] - tip[1]);
-          if (d0 < bdd) { bdd = d0; bj = j; br = false; } if (d1 < bdd) { bdd = d1; bj = j; br = true; } }
-        if (bj < 0) return; const E = take(bj, br);
-        if (front) chain.unshift(E[1], E[0]); else chain.push(E[0], E[1]); } };
-    grow(false); grow(true);
-    let pts = chain.map(p => ({ x: p[0], y: p[1] }));
-    // rondgaand: zodra de ketting terug bij het begin komt, afsluiten (dubbel getekende stukken niet nog eens)
-    { let run = 0; for (let k = 1; k < pts.length; k++) { run += Math.hypot(pts[k].x - pts[k - 1].x, pts[k].y - pts[k - 1].y);
-        if (run > 8 * gap && k < pts.length - 1 && Math.hypot(pts[k].x - pts[0].x, pts[k].y - pts[0].y) <= gap) { pts = pts.slice(0, k + 1); break; } } }
-    let L = 0; for (let k = 1; k < pts.length; k++) L += Math.hypot(pts[k].x - pts[k - 1].x, pts[k].y - pts[k - 1].y);
-    if (L < 3 * u) continue;
-    const closed = Math.hypot(pts[0].x - pts[pts.length - 1].x, pts[0].y - pts[pts.length - 1].y) <= gap * 1.5;
-    let poly = closed ? dpClosed(pts, 0.15 * u) : dpOpen(pts, 0.15 * u);
-    if (closed) poly = cleanPoly(poly, 0.3 * u, 0.1 * u);
+    const cc = chainCluster(segs, idx, best, gap, used, u); if (!cc) continue; const { poly, closed, L } = cc;
     out.push({ pts: poly, closed, label: lb.str, klap: /klap/i.test(lb.str), color: styles[st].color, len: L / u, labelAt: { x: lb.x, y: lb.y } });
   }
   return out;
@@ -2448,15 +2487,16 @@ function placeGate({ sx, sy }) {
 // het plan zegt zelf waar het hekwerk moet komen: label ("Inklapbare dakbeveiliging", ...) naast een gekleurde lijn
 function useMarkers() {
   const sc = scaleXY(); if (!sc) return false;
-  const mk = markerTraces({ segs: S.segs, sty: S.sty, styles: S.styles, texts: S.texts, u: 1 / sc.sx }); S.__mk = mk.map(m => ({ label: m.label, len: Math.round(m.len * 100) / 100, closed: m.closed, n: m.pts.length, c: m.color }));
+  let mk = markerTraces({ segs: S.segs, sty: S.sty, styles: S.styles, texts: S.texts, u: 1 / sc.sx });
+  if (!mk.length && !window.__noMarkup) mk = markupTraces({ segs: S.segs, sty: S.sty, styles: S.styles, u: 1 / sc.sx }); S.__mk = mk.map(m => ({ label: m.label, len: Math.round(m.len * 100) / 100, closed: m.closed, n: m.pts.length, c: m.color }));
   if (!mk.length) return false;
   mk.forEach(m => { newTrace(m.pts, m.closed); const t = P().traces[P().traces.length - 1]; t.marker = m.label; if (!m.closed) { t.start = t.end = 'Muur - zonder eindstuk'; } }); save(); refreshSide();
   const klap = mk.some(m => m.klap); if (klap && calcOpts().typ !== 'Neerklapbaar') setCalcOpt('typ', 'Neerklapbaar');
   const bb = [Infinity, Infinity, -Infinity, -Infinity]; mk.forEach(m => m.pts.forEach(p => { bb[0] = Math.min(bb[0], p.x); bb[1] = Math.min(bb[1], p.y); bb[2] = Math.max(bb[2], p.x); bb[3] = Math.max(bb[3], p.y); }));
   zoomTo(bb); setMode('edit');
-  const lab = [...new Set(mk.map(m => '"' + m.label + '"'))].join(', ');
+  const lab = mk[0].markup ? 'een dikke gekleurde lijn (met de hand ingetekend hekwerk)' : [...new Set(mk.map(m => '"' + m.label + '"'))].join(', ');
   setHint(`Het plan duidt het hekwerk zelf aan: ${lab}. ${mk.length} tracé(s) op die lijn gelegd${klap ? ', systeem op Neerklapbaar gezet' : ''}. Kijk na of dit alles is; een ander dak erbij: Automatisch tracé en klik erop.`);
-  modal(`<h3>Hekwerk aangeduid op het plan</h3><p>Op dit plan staat ${lab} bij een gekleurde lijn. De app volgt die lijn in plaats van zelf een dakrand te zoeken.</p>
+  modal(`<h3>Hekwerk aangeduid op het plan</h3><p>Op dit plan staat ${mk[0].markup ? lab : lab + ' bij een gekleurde lijn'}. De app volgt die lijn in plaats van zelf een dakrand te zoeken.</p>
     <ul>${mk.map((m, i) => `<li>Tracé ${i + 1}: ${fmt(m.len)} m, ${m.closed ? 'rondom' : 'open: de lijn stopt (bv. tegen een hogere muur), uiteinden "tegen muur", nakijken'}</li>`).join('')}</ul>
     ${klap ? '<p><b>Neerklapbaar</b> gekozen omdat het label dat vraagt.</p>' : ''}<p class="mute" style="font-size:13px">Staat er nog hekwerk op het plan zonder aanduiding? Klik op Automatisch tracé en dan op dat dak.</p><button class="prim" onclick="closeModal()">OK</button>`);
   return true;
