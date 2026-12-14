@@ -21,6 +21,7 @@ button.prim{background:var(--acc);border-color:var(--acc);color:#fff}
 button:disabled{opacity:.45;cursor:default}
 #stage{position:relative;overflow:hidden;background:#8a8f98;cursor:crosshair;outline:none}
 #stage canvas,#stage img{position:absolute;left:0;top:0;transform-origin:0 0}
+#ladderNote img{position:static;transform:none}
 #lowres{image-rendering:auto}
 #drop{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#fff;font-size:16px;text-align:center;pointer-events:none;padding:20px}
 #drop b{font-size:20px}
@@ -1149,6 +1150,81 @@ function arcLengths(segs, sty, tol) {
   for (let i = 0; i < n; i++) { const r = f(i); comp[i] = r; if (cnt.get(r) >= 4 && isArc(r)) { out[i] = tot.get(r); const b = bb.get(r); diag[i] = Math.hypot(b[2] - b[0], b[3] - b[1]); trn[i] = tA.get(r); } }
   out.diag = diag; out.turn = trn;
   out.comp = comp; return out;
+}
+// Kooiladder-icoon (Wesley 14/12): bovenaanzicht van de kooi = halve boog (150-230 graden, diameter 0,5-1 m) waarvan de open kant
+// tegen een rechte doorlopende lijn (gevel/dakrand) staat, op 0 tot 3 x de straal. Werkt op een zwart-wit raster (1 = inkt).
+// Geeft kandidaten {x, y, r (px), run (graden), wd (afstand muur, px), ax, ay (richting van de boog)}.
+function findCageIcons(m, w, h, pxPerM, band) { // band: optioneel masker (1 = zoeken), bv. strook langs de dakrand
+  const rMin = Math.max(9, Math.round(0.24 * pxPerM)), rMax = Math.round(0.52 * pxPerM); // kleiner dan 9 px: rond en recht niet te onderscheiden
+  if (rMax < rMin) return [];
+  const ink = (x, y) => { x = Math.round(x); y = Math.round(y); return x >= 0 && y >= 0 && x < w && y < h && m[y * w + x] === 1; };
+  const inkN = (x, y) => ink(x, y) || ink(x + 1, y) || ink(x - 1, y) || ink(x, y + 1) || ink(x, y - 1);
+  // inktpixels (dun: enkel randpixels om massieve vlakken niet te laten stemmen)
+  const pts = []; for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const k = y * w + x; if (m[k] !== 1 || (band && !band[k])) continue; if (m[k - 1] && m[k + 1] && m[k - w] && m[k + w]) continue; pts.push(k); }
+  // snelheid: pixels op lange rechte lijnen (horizontaal, verticaal, schuin) stemmen niet mee; een boog bestaat uit korte stukjes
+  { const L = Math.round(2.5 * rMin), keep = new Uint8Array(w * h); for (const k of pts) keep[k] = 1;
+    const runs = (dx, dy) => { const lab = new Uint16Array(w * h); for (const k of pts) { const x = k % w, y = (k - x) / w; const px = x - dx, py = y - dy; lab[k] = (px >= 0 && py >= 0 && px < w && m[py * w + px] === 1) ? Math.min(65000, lab[py * w + px] + 1) : 1; }
+      // lengte van de hele run doorgeven van achter naar voor
+      for (let i = pts.length - 1; i >= 0; i--) { const k = pts[i]; const x = k % w, y = (k - x) / w; const nx = x + dx, ny = y + dy; if (nx >= 0 && ny >= 0 && nx < w && ny < h && m[ny * w + nx] === 1 && lab[ny * w + nx] > lab[k]) lab[k] = lab[ny * w + nx]; if (lab[k] >= L) keep[k] = 0; } };
+    const all = []; for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const k = y * w + x; if (m[k] === 1 && (!band || band[k])) all.push(k); }
+    pts.length = 0; for (const k of all) pts.push(k);
+    runs(1, 0); runs(0, 1); runs(1, 1); runs(-1, 1);
+    const kept = pts.filter(k => keep[k]); pts.length = 0; for (const k of kept) { if (m[k - 1] && m[k + 1] && m[k - w] && m[k + w]) continue; pts.push(k); } }
+  if (pts.length > 4e6) return [];
+  const ND = 48, cs = [], sn = []; for (let d = 0; d < ND; d++) { cs.push(Math.cos(2 * Math.PI * d / ND)); sn.push(Math.sin(2 * Math.PI * d / ND)); }
+  const found = []; const acc = new Uint16Array(w * h); let cen = null; if (band) { let n = 0; for (let k = 0; k < band.length; k++) if (band[k]) n++; cen = new Int32Array(n); n = 0; for (let k = 0; k < band.length; k++) if (band[k]) cen[n++] = k; }
+  const T0 = Date.now(); findCageIcons.timedOut = false;
+  for (let r = rMin; r <= rMax; r++) { if (Date.now() - T0 > 6000) { findCageIcons.timedOut = true; break; } // druk plan (bomen, arcering): niet blijven zoeken
+    if (cen) for (const k of cen) acc[k] = 0; else acc.fill(0); const off = []; for (let d = 0; d < ND; d++) { const dx = Math.round(r * cs[d]), dy = Math.round(r * sn[d]); off.push(dy * w + dx); }
+    for (const k of pts) { const x = k % w, y = (k - x) / w; if (x < r || y < r || x >= w - r || y >= h - r) continue; for (let d = 0; d < ND; d++) { const q = k + off[d]; if (!band || band[q]) acc[q]++; } }
+    const thr = Math.max(8, Math.round(0.25 * ND)); // rechte stukken (benen) stemmen niet meer mee
+    const D = (typeof window !== 'undefined' && window.__cageDbg) || null;
+    const NK = cen ? cen.length : acc.length; for (let ii = 0; ii < NK; ii++) { const k = cen ? cen[ii] : ii; const cx = k % w, cy = (k - cx) / w; const dbg = D && Math.abs(cx - D.x) <= 2 && Math.abs(cy - D.y) <= 2 ? (m) => D.log.push([cx, cy, r, acc[k], m]) : null; if (acc[k] < thr) { if (dbg) dbg('votes'); continue; }
+      // boog: de helft van de cirkel (rond de richting a) is getekend, echt rond (r -/+ 3..4 px leeg)
+      const NA = 72, hit = [], cl = []; for (let q = 0; q < NA; q++) { const t = 2 * Math.PI * q / NA, c = Math.cos(t), s = Math.sin(t);
+        hit.push(ink(cx + r * c, cy + r * s) || ink(cx + (r - 1) * c, cy + (r - 1) * s) || ink(cx + (r + 1) * c, cy + (r + 1) * s) ? 1 : 0);
+        let ok = 1; for (const o of [-5, -4, -3, 3, 4, 5, 6]) if (ink(cx + (r + o) * c, cy + (r + o) * s)) { ok = 0; break; } cl.push(ok); }
+      let bestA = -1, bestH = 0; const HW = 17; // +-85 graden
+      for (let q0 = 0; q0 < NA; q0 += 2) { let hh = 0, cc = 0; for (let j = -HW; j <= HW; j++) { const q = (q0 + j + NA) % NA; hh += hit[q]; cc += hit[q] && cl[q]; } if (hh >= 0.88 * (2 * HW + 1) && cc >= 0.7 * hh && hh > bestH) { bestH = hh; bestA = q0; } }
+      if (bestA < 0) { if (dbg) dbg('boog'); continue; }
+      // rond en geen rechthoek: langs schuine stralen (apex +-30, +-45, +-60 graden) ligt de eerste inkt op afstand r (bij een hoek van een kader ligt die verder)
+      { let bad = 0; for (const dg of [0, -20, 20, -35, 35, -45, 45, -55, 55, -70, 70]) { const t = 2 * Math.PI * bestA / NA + dg * Math.PI / 180, c = Math.cos(t), sn2 = Math.sin(t); let f = -1; for (let q = Math.round(0.4 * r); q <= Math.round(1.7 * r); q++) if (ink(cx + q * c, cy + q * sn2)) { f = q; break; } if (f < 0 || Math.abs(f - r) > 1.5) bad++; }
+        if (bad > 1) { if (dbg) dbg('niet rond ' + bad); continue; } }
+      // richting van de boog fijn zoeken (+-10 graden): benen + muur dwars erop
+      let wd = -1, ax = 0, ay = 0, px = 0, py = 0, legOk = false;
+      for (const da of [0, -5, 5, -10, 10]) { const mid = 2 * Math.PI * bestA / NA + da * Math.PI / 180; const Ax = Math.cos(mid), Ay = Math.sin(mid), Px = -Ay, Py = Ax;
+        // benen: aan beide kanten loopt de boog recht verder naar achter (U/D-vorm); een volle cirkel buigt hier terug
+        const leg = (sg) => { let n = 0, okc = 0; for (let t = 0.3 * r; t <= 0.8 * r; t += 1) { n++; if (inkN(cx + sg * Px * r - Ax * t, cy + sg * Py * r - Ay * t)) okc++; } return okc >= 0.75 * n; };
+        if (!leg(1) || !leg(-1)) continue; legOk = true;
+        // rechte lijn dwars op de boog, aan de open kant, die aan beide kanten minstens 1 straal verder loopt
+        for (let d = Math.round(0.3 * r); d <= 3 * r && wd < 0; d++) { const bx = cx - Ax * d, by = cy - Ay * d; let n = 0, okc = 0; for (let t = -2.5 * r; t <= 2.5 * r; t += 1) { n++; if (inkN(bx + Px * t, by + Py * t)) okc++; } if (okc >= 0.88 * n) wd = d; }
+        if (wd >= 0) { // sleuf/ovaal (stadion, asbolletje): verderop langs de as staat de spiegelboog; bij een kooi niet
+          let mir = false; for (let D = Math.round(1.6 * r); D <= 10 * r && !mir; D++) { const qx = cx - Ax * D, qy = cy - Ay * D; let hh = 0, nn = 0;
+            for (let dg = -70; dg <= 70; dg += 10) { const t = Math.atan2(-Ay, -Ax) + dg * Math.PI / 180, c = Math.cos(t), sn2 = Math.sin(t); nn++; for (let o = -2; o <= 2; o++) if (ink(qx + (r + o) * c, qy + (r + o) * sn2)) { hh++; break; } }
+            if (hh >= 0.8 * nn) mir = true; }
+          if (mir) { wd = -2; break; }
+          ax = Ax; ay = Ay; px = Px; py = Py; break; } }
+      if (wd === -2) { if (dbg) dbg('sleuf'); continue; }
+      if (!legOk) { if (dbg) dbg('benen'); continue; }
+      const run = 180;
+      // volle cirkel (asbolletje, koepel): ook de achterkant is rond getekend
+      { let hb = 0, nb = 0; for (let dg = 110; dg <= 250; dg += 10) { const t = Math.atan2(ay, ax) + dg * Math.PI / 180; nb++; if (ink(cx + r * Math.cos(t), cy + r * Math.sin(t)) || ink(cx + (r - 1) * Math.cos(t), cy + (r - 1) * Math.sin(t)) || ink(cx + (r + 1) * Math.cos(t), cy + (r + 1) * Math.sin(t))) hb++; } if (hb >= 0.8 * nb) { if (dbg) dbg('volle cirkel'); continue; } }
+      // binnenin leeg: een kooi heeft geen lijnen door de boog (arcering wel). Tel de kruisingen op een halve cirkel met straal 0,6 r
+      { let cross = 0, prev = 0; for (let dg = -80; dg <= 80; dg += 4) { const t = Math.atan2(ay, ax) + dg * Math.PI / 180; const v = ink(cx + 0.6 * r * Math.cos(t), cy + 0.6 * r * Math.sin(t)) ? 1 : 0; if (v && !prev) cross++; prev = v; } if (cross > 1) { if (dbg) dbg('lijnen binnenin ' + cross); continue; } }
+      // geen arcering rond de boog (groendak, kruisarcering): de ring r+3 .. 2r aan de boogkant is grotendeels leeg
+      { let n = 0, f = 0; for (let q = -8; q <= 8; q++) { const t = Math.atan2(ay, ax) + q * Math.PI / 18, c = Math.cos(t), sn2 = Math.sin(t); for (let rr = r + 6; rr <= 2.2 * r; rr += 2) { n++; if (ink(cx + rr * c, cy + rr * sn2)) f++; } } if (f > 0.2 * n) { if (dbg) dbg('arcering ' + f + '/' + n); continue; } }
+      if (wd < 0) { if (dbg) dbg('wall'); continue; }
+      // binnen de boog mag het niet vol inkt staan (arcering, tekst)
+      let inside = 0, ni = 0; for (let yy = -r + 2; yy <= r - 2; yy += 2) for (let xx = -r + 2; xx <= r - 2; xx += 2) { if (xx * xx + yy * yy > (r - 2) * (r - 2) || xx * ax + yy * ay < r * 0.2) continue; ni++; if (ink(cx + xx, cy + yy)) inside++; }
+      if (ni && inside > 0.12 * ni) { if (dbg) dbg('inside ' + inside + '/' + ni); continue; }
+      if (dbg) dbg('OK');
+      found.push({ x: cx, y: cy, r, run, wd, ax, ay, score: acc[k] });
+    }
+  }
+  // dubbels weg (zelfde icoon op naburige stralen/centra)
+  found.sort((a, b) => b.score - a.score); const out = [];
+  for (const f of found) if (!out.some(o => Math.hypot(o.x - f.x, o.y - f.y) < Math.max(o.r, f.r) * 1.5)) out.push(f);
+  return out;
 }
 </script>
 <script>// Rekenmotor stuklijst volgens de regels van de fabrikant (rekenregels_EVO.md).
@@ -2635,20 +2711,106 @@ function extraRoofs() {
   return n;
 }
 // Kooiladder / ladder op het plan: niet berekenen, wel melden zodat de gebruiker navraagt of die aangeboden moet worden
+// raster van het plan (1 = inkt) op pxPerM pixels per meter, om iconen te zoeken
+function inkRaster(pxPerM) {
+  const sc = scaleXY(); if (!sc || !S.W) return null; let k = pxPerM * sc.sx; // pixels per plan-eenheid
+  if (S.kind !== 'pdf') k = Math.min(1, Math.max(k, 1)); // foto: op ware grootte (verkleinen wist dunne lijnen)
+  const lim = 7000; if (S.W * k > lim || S.H * k > lim) k = lim / Math.max(S.W, S.H); if (k / sc.sx < 20) return null; // te klein getekend
+  const w = Math.ceil(S.W * k), h = Math.ceil(S.H * k); const cv = document.createElement('canvas'); cv.width = w; cv.height = h; const g = cv.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, w, h);
+  if (S.kind === 'pdf' && S.segs) { g.strokeStyle = '#000'; g.lineWidth = 1; g.beginPath(); const sg = S.segs; for (let i = 0; i < sg.length / 4; i++) { if (S.frame && S.frame[i]) continue; g.moveTo(sg[4*i] * k, sg[4*i+1] * k); g.lineTo(sg[4*i+2] * k, sg[4*i+3] * k); } g.stroke(); }
+  else if (S.img) g.drawImage(S.img, 0, 0, w, h); else return null;
+  const d = g.getImageData(0, 0, w, h).data, m = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) { const r = d[4*i], gg = d[4*i+1], b = d[4*i+2]; const mx = Math.max(r, gg, b), mn = Math.min(r, gg, b); m[i] = (mx < 175 || (mx < 215 && mx - mn < 30 && S.kind !== 'pdf')) ? 1 : 0; }
+  return { m, w, h, k, ppm: k / sc.sx, cv };
+}
+// kooiladder-iconen zoeken; antwoorden van de gebruiker (ja/nee) worden bewaard en niet opnieuw gevraagd
+const LAD_KEY = 'evo-meter:ladderFeedback';
+function ladFb() { try { return JSON.parse(localStorage.getItem(LAD_KEY) || '[]'); } catch (e) { return []; } }
+function planKey() { return (S.fileName || S.name || 'plan') + '#' + (S.pageNum || 1); }
+function cageIcons() {
+  const R = inkRaster(40); if (!R) return [];
+  // enkel zoeken in een strook van 4 m langs de tracés: een kooiladder staat tegen de dakrand/gevel (minder valse treffers, sneller)
+  const tr = P().traces.filter(t => t.pts.length >= 2); if (!tr.length) return [];
+  const bc = document.createElement('canvas'); bc.width = R.w; bc.height = R.h; const bg = bc.getContext('2d'); bg.strokeStyle = '#000'; bg.lineWidth = 2 * 4 * R.ppm; bg.lineJoin = 'round'; bg.lineCap = 'round';
+  tr.forEach(t => { bg.beginPath(); t.pts.forEach((q, i) => i ? bg.lineTo(q.x * R.k, q.y * R.k) : bg.moveTo(q.x * R.k, q.y * R.k)); if (t.closed) bg.closePath(); bg.stroke(); });
+  const bd = bg.getImageData(0, 0, R.w, R.h).data, band = new Uint8Array(R.w * R.h); for (let i = 0; i < band.length; i++) band[i] = bd[4 * i + 3] > 0 ? 1 : 0;
+  let c; try { c = findCageIcons(R.m, R.w, R.h, R.ppm, band); } catch (e) { console.error(e); return []; }
+  const pk = planKey(), fb = ladFb().filter(f => f.plan === pk);
+  return c.slice(0, 12).map(f => { const x = f.x / R.k, y = f.y / R.k, rr = f.r / R.k; const prev = fb.find(q => Math.hypot(q.x - x, q.y - y) < 3 * rr);
+    // uitsnede
+    const s = Math.round(f.r * 5), cc = document.createElement('canvas'); cc.width = cc.height = 140; const g = cc.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 140, 140);
+    g.drawImage(R.cv, f.x - s, f.y - s, 2 * s, 2 * s, 0, 0, 140, 140); g.strokeStyle = '#e0611a'; g.lineWidth = 2; g.beginPath(); g.arc(70, 70, f.r * 70 / s + 5, 0, 7); g.stroke();
+    return { x, y, r: rr, run: Math.round(f.run), wd: +(f.wd / R.ppm).toFixed(2), diam: +(2 * f.r / R.ppm).toFixed(2), crop: cc.toDataURL('image/png'), answer: prev ? prev.answer : null }; });
+}
+function ladAnswer(c, ans) { const fb = ladFb(); const pk = planKey(); const i = fb.findIndex(q => q.plan === pk && Math.hypot(q.x - c.x, q.y - c.y) < 3 * c.r);
+  const rec = { plan: pk, x: Math.round(c.x), y: Math.round(c.y), r: +c.r.toFixed(1), diam_m: c.diam, boog_graden: c.run, muur_m: c.wd, answer: ans, datum: new Date().toISOString().slice(0, 10), uitsnede: c.crop };
+  if (i >= 0) fb[i] = rec; else fb.push(rec); try { localStorage.setItem(LAD_KEY, JSON.stringify(fb)); } catch (e) { rec.uitsnede = ''; localStorage.setItem(LAD_KEY, JSON.stringify(fb)); } c.answer = ans; }
+function ladExport() { const fb = ladFb(); const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(fb, null, 1)], { type: 'application/json' })); a.download = 'kooiladders_feedback.json'; a.click(); }
 function ladderNote() {
   const el = $('ladderNote'); if (!el) return; const hits = [];
-  if (S.kind === 'pdf') { const sc = scaleXY(); for (const t of titleLines()) if (/kooi\s*ladder|ladder|kooitrap|rugbeschermer/i.test(t.s) && !hits.some(h => h.s === t.s)) hits.push({ s: t.s, x: t.x, y: t.y });
-    if (sc && S.segs) { try { const L = findLadders(S.segs, 1 / sc.sx); S.__ladShapes = L.length; } catch (e) {} } }
+  if (S.kind === 'pdf') { for (const t of titleLines()) if (/kooi\s*ladder|ladder|kooitrap|rugbeschermer/i.test(t.s) && !hits.some(h => h.s === t.s)) hits.push({ s: t.s, x: t.x, y: t.y }); }
   else (S.ocrWords || []).forEach(w => { if (/ladder/i.test(w.t)) hits.push({ s: w.line || w.t, x: w.x, y: w.y }); });
-  S.ladders = hits;
-  if (!hits.length) { el.style.display = 'none'; return; }
-  el.innerHTML = `<b>Ladder op het plan</b>: ${hits.slice(0, 3).map(h => '"' + esc(h.s.slice(0, 60)) + '"').join(', ')}. De app rekent geen ladders: <b>vraag na of de kooiladder aangeboden moet worden</b>. <a href="#" id="ladGo">Toon</a><span id="ladX" style="position:absolute;right:8px;top:4px;cursor:pointer;font-weight:bold">×</span>`;
-  el.style.display = 'block'; $('ladX').onclick = () => el.style.display = 'none';
-  $('ladGo').onclick = (e) => { e.preventDefault(); const h = hits[0]; const r = Math.max(S.W, S.H) * 0.04; zoomTo([h.x - r, h.y - r, h.x + r, h.y + r]); };
+  // icoon zonder tekst (Wesley 14/12): halve boog (kooi) tegen een gevel/dakrand. Wat de gebruiker al met Nee beantwoordde, komt niet terug.
+  let ic = []; try { ic = cageIcons().filter(c => c.answer !== 'nee'); } catch (e) { console.error(e); }
+  S.ladders = hits; S.cages = ic;
+  if (!hits.length && !ic.length) { el.style.display = 'none'; return; }
+  const sc = scaleXY(); const pos = (c) => { const r = Math.max(S.W, S.H) * 0.04; zoomTo([c.x - r, c.y - r, c.x + r, c.y + r]); S.hlObst = { x: c.x, y: c.y }; draw(); };
+  let h = `<span id="ladX" style="position:absolute;right:8px;top:4px;cursor:pointer;font-weight:bold">×</span><b>Kooiladder op het plan?</b> De app rekent geen ladders: <b>vraag na of de kooiladder aangeboden moet worden</b>.`;
+  if (hits.length) h += `<div style="margin-top:4px">Tekst: ${hits.slice(0, 3).map(x => '"' + esc(x.s.slice(0, 60)) + '"').join(', ')} <a href="#" id="ladGo">Toon</a></div>`;
+  if (ic.length) h += `<div style="margin-top:6px">${ic.length === 1 ? 'Dit icoon lijkt' : 'Deze iconen lijken'} op een kooiladder (bovenaanzicht van de kooi tegen de gevel). Klopt dat? Je antwoord wordt onthouden.</div><div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:4px">` +
+    ic.slice(0, 4).map((c, i) => `<div style="text-align:center;font-size:12px"><img src="${c.crop}" width="96" height="96" style="border:1px solid #ccc;background:#fff;cursor:pointer" data-cg="${i}" title="Toon op het plan"><br>` +
+      (c.answer === 'ja' ? '<b style="color:#15803d">✓ kooiladder</b>' : `<button data-cy="${i}" style="padding:1px 6px">Ja</button> <button data-cn="${i}" style="padding:1px 6px">Nee</button>`) + '</div>').join('') + '</div>';
+  h += `<div style="margin-top:6px;font-size:11px;color:#666">Antwoorden blijven bewaard in deze browser (${ladFb().length}). <a href="#" id="ladExp">Exporteer</a> om ze door te sturen als trainingsvoorbeelden.</div>`;
+  el.innerHTML = h; el.style.display = 'block'; $('ladX').onclick = () => { el.style.display = 'none'; S.hlObst = null; draw(); };
+  if ($('ladGo')) $('ladGo').onclick = (e) => { e.preventDefault(); pos({ x: hits[0].x, y: hits[0].y, r: Math.max(S.W, S.H) * 0.004 }); };
+  $('ladExp').onclick = (e) => { e.preventDefault(); ladExport(); };
+  el.querySelectorAll('[data-cg]').forEach(b => b.onclick = () => pos(ic[+b.dataset.cg]));
+  el.querySelectorAll('[data-cy]').forEach(b => b.onclick = () => { ladAnswer(ic[+b.dataset.cy], 'ja'); ladderNoteRedraw(); });
+  el.querySelectorAll('[data-cn]').forEach(b => b.onclick = () => { ladAnswer(ic[+b.dataset.cn], 'nee'); ladderNoteRedraw(); });
 }
+function ladderNoteRedraw() { S.hlObst = null; draw(); ladderNote(); }
 function autoFindRoof(silent) { const r = autoFindRoof0(silent); if (r && S.__multi) { const n = extraRoofs(); const tot = n + 1; const all = [S.__bld, ...S.__multi.blobs]; const xs = all.flatMap(b => [b.bbox[0], b.bbox[2]]), ys = all.flatMap(b => [b.bbox[1], b.bbox[3]]); zoomTo([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]);
     setHint(`${tot} daken gevonden op dit blad (${S.__multi.titled ? 'uit de titels (dakplan, bovenzicht dak)' : 'aan de arcering (groendak) en de grootte'}): elk dak kreeg een eigen tracé. Hoort er een dak niet bij? Selecteer het tracé en klik Wissen.`); }
-  if (r) { setTimeout(checkRoofParts, 60); setTimeout(sheetEdgeNote, 80); setTimeout(levelSheetNote, 120); } return r; }
+  if (r) { setTimeout(checkRoofParts, 60); setTimeout(() => { edgeCuts(); sheetEdgeNote(); }, 80); setTimeout(levelSheetNote, 120); } return r; }
+// Wesley 14/12: waar een dak niet volledig op het plan staat (tegen een bestaand gebouw, of het dak loopt door buiten het blad)
+// komt geen hekwerk. Zo'n zijde wordt weggeknipt; het tracé wordt open en stopt daar tegen de muur.
+function edgeCuts() {
+  const sc = scaleXY(); if (!sc || S.kind !== 'pdf') return; const u = 1 / sc.sx; const p = P(); const lab = [];
+  const bestaand = titleLines().filter(t => /^\W*(bestaande?\s+(gebouw|pand|bebouwing|dak|loods|hal|woning)|existing\s+(building|roof)|b[aâ]timent\s+existant|aanpalend|buur(gebouw|pand))/i.test(t.s) && t.s.length < 40); // niet 'Grondplannen Bestaand' uit de lijst van plannen
+  const out = []; let changed = false;
+  for (const t of p.traces) {
+    if (!t.closed || t.pts.length < 3) { out.push(t); continue; }
+    const n = t.pts.length; let A2 = 0; for (let i = 0; i < n; i++) { const a = t.pts[i], b = t.pts[(i + 1) % n]; A2 += a.x * b.y - b.x * a.y; }
+    const cut = t.pts.map((a, i) => { const b = t.pts[(i + 1) % n]; const L = Math.hypot(b.x - a.x, b.y - a.y); if (L < 3 * u) return null;
+      const ux = (b.x - a.x) / L, uy = (b.y - a.y) / L; const nx = A2 > 0 ? uy : -uy, ny = A2 > 0 ? -ux : ux; // naar buiten (y naar beneden: A2 > 0 = met de klok mee op het scherm)
+      // tegen de rand van het blad (binnen 5 %) EN de muren aan beide uiteinden lopen voorbij de zijde door tot buiten het kader/blad:
+      // het dak is daar afgeknipt (deelplan). Een echte dakrand vlak bij de bladrand (G402) heeft geen doorlopende muren.
+      const ex = 0.05 * S.W, ey = 0.05 * S.H; const near = (Math.abs(a.y - b.y) < 0.02 * L && ((a.y < ey && b.y < ey) || (a.y > S.H - ey && b.y > S.H - ey))) || (Math.abs(a.x - b.x) < 0.02 * L && ((a.x < ex && b.x < ex) || (a.x > S.W - ex && b.x > S.W - ex)));
+      if (near) { const goes = (q) => { // een lijn vanuit q naar buiten (richting n) tot voorbij de bladrand
+          const sg = S.segs; for (let j = 0; j < sg.length / 4; j++) { const x1 = sg[4*j], y1 = sg[4*j+1], x2 = sg[4*j+2], y2 = sg[4*j+3];
+            const d1 = Math.abs((x1 - q.x) * ny - (y1 - q.y) * nx), d2 = Math.abs((x2 - q.x) * ny - (y2 - q.y) * nx); if (d1 > 0.3 * u || d2 > 0.3 * u) continue;
+            const t1 = (x1 - q.x) * nx + (y1 - q.y) * ny, t2 = (x2 - q.x) * nx + (y2 - q.y) * ny; if (Math.min(t1, t2) > 0.3 * u || Math.min(t1, t2) < -0.5 * u) continue; const st = S.styles[S.sty[j]]; if (!st || st.kind !== 's') continue; // begint aan de hoek, volle lijn (geen aslijn)
+            const fx = q.x + nx * Math.max(t1, t2), fy = q.y + ny * Math.max(t1, t2); if (fx < 0.012 * S.W || fx > 0.988 * S.W || fy < 0.012 * S.H || fy > 0.988 * S.H) return true; }
+          return false; };
+        if (goes(a) && goes(b)) return 'bladrand'; }
+      // aan de buitenkant van deze zijde staat "bestaand gebouw" (binnen 10 m, binnen de lengte van de zijde)
+      for (const q of bestaand) { const dx = q.x - a.x, dy = q.y - a.y; const along = dx * ux + dy * uy, outw = dx * nx + dy * ny; if (along > 0 && along < L && outw > 0.2 * u && outw < 10 * u) return 'bestaand gebouw'; } // Clayton: label in een overzichtsplannetje op 11,6 m mag niet tellen
+      return null; });
+    if (!cut.some(Boolean)) { out.push(t); continue; }
+    changed = true; cut.forEach((c, i) => { if (c) lab.push(fmt(Math.hypot(t.pts[(i + 1) % n].x - t.pts[i].x, t.pts[(i + 1) % n].y - t.pts[i].y) * sc.sx) + ' m (' + c + ')'); });
+    // open stukken tussen de weggeknipte zijden
+    const k0 = cut.findIndex(Boolean); let cur = null; const pieces = [];
+    for (let k = 1; k <= n; k++) { const i = (k0 + k) % n; if (!cur) cur = [t.pts[i]]; if (cut[i]) { if (cur.length >= 2) pieces.push(cur); cur = null; } else cur.push(t.pts[(i + 1) % n]); }
+    if (cur && cur.length >= 2) pieces.push(cur);
+    // restjes die helemaal in de strook langs de bladrand liggen (trapjes tussen afgeknipte zijden) vallen weg
+    if (cut.includes('bladrand')) { const band = (q) => q.x < 0.05 * S.W || q.x > 0.95 * S.W || q.y < 0.05 * S.H || q.y > 0.95 * S.H; for (let k = pieces.length - 1; k >= 0; k--) if (pieces[k].every(band)) pieces.splice(k, 1); }
+    pieces.forEach((pts, j) => out.push(Object.assign({}, t, { id: t.id + (j ? j / 1000 : 0), pts, closed: false, start: 'Muur - zonder eindstuk', end: 'Muur - zonder eindstuk', vt: {} })));
+    if (S.auto && S.auto.ids) { const ix = S.auto.ids.indexOf(t.id); if (ix >= 0) S.auto.ids.splice(ix, 1, ...pieces.map((_, j) => t.id + (j ? j / 1000 : 0))); }
+  }
+  if (!changed) return; p.traces = out; save(); refreshSide(); draw();
+  S.__cuts = lab; setHint(`Geen hekwerk waar het dak niet volledig op het plan staat: ${lab.join(', ')} weggeknipt, het tracé stopt daar tegen de muur. Moet er toch hekwerk komen? Teken dat stuk bij met Zelf klikken.`);
+}
 // deelplan: een zijde van het tracé ligt tegen de rand van het blad, het dak loopt daar wellicht door op een ander plan
 function sheetEdgeNote() {
   const sc = scaleXY(); const ids = (S.auto && S.auto.ids) || []; if (!sc) return;
@@ -3084,7 +3246,7 @@ function scaleAsk() {
   document.querySelectorAll('#modalCard input[name=dimU]').forEach(r => r.onchange = () => { setDimCal(r.value); setHint(imgScaleMsg2()); });
   document.querySelectorAll('#modalCard [data-reg]').forEach(c => c.onchange = () => { F.on[c.dataset.reg] = c.checked; applyFillRegions(); setHint(imgScaleMsg2()); });
   $('saCal').onclick = () => { closeModal(); setMode('cal'); };
-  $('saOk').onclick = () => { closeModal(); setHint(imgScaleMsg2()); };
+  $('saOk').onclick = () => { closeModal(); setHint(imgScaleMsg2()); setTimeout(() => { try { ladderNote(); } catch (e) { console.error(e); } }, 50); };
 }
 function imgScaleMsg2() { const sc = scaleXY(); if (!sc) return 'Nog geen schaal: duid een maat aan (K).'; const L = P().traces.reduce((x, t) => x + pieces(t, sc).reduce((y, q) => y + q.len, 0), 0); return `Schaal: ${sc.src}. Totaal tracé ${fmt(L)} m. Kijk de hoeken en uiteinden na.`; }
 // lagere vlakken die ook hekwerk krijgen: buitenrand, onderbroken waar ze tegen het hogere vlak liggen
