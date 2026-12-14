@@ -824,6 +824,18 @@ function detectDrawnLine(img, maxDim) {
     let tot = 0; for (let i = 0; i + 1 < pts.length; i++) tot += segL(i);
     while (pts.length > 2 && segL(0) < Math.max(12, tot * 0.04)) pts.shift();
     while (pts.length > 2 && segL(pts.length - 2) < Math.max(12, tot * 0.04)) pts.pop();
+    // lijn onderbroken door een label (bv. "1600mm" op de meetlijn): rechtdoor verder zoeken naar dezelfde kleur en de uiteinden verlengen
+    { const hm = new Uint8Array(N); for (let p = 0; p < N; p++) if (bin[p] === best.hb) hm[p] = 1;
+      const hit = (x, y) => { for (let o = -3; o <= 3; o++) for (let o2 = -3; o2 <= 3; o2++) { const xx = Math.round(x + o), yy = Math.round(y + o2); if (xx >= 0 && yy >= 0 && xx < w && yy < h && hm[yy * w + xx]) return true; } return false; };
+      const hm2 = (x, y) => { const xx = Math.round(x), yy = Math.round(y); return xx >= 0 && yy >= 0 && xx < w && yy < h && hm[yy * w + xx] === 1; }; // naast de lijn: moet leeg zijn (dunne lijn, geen begroeiing of vlak)
+      const extend = (e, f) => { const L = Math.hypot(e.x - f.x, e.y - f.y); if (L < 10) return e; const ux = (e.x - f.x) / L, uy = (e.y - f.y) / L; let last = 0, t = 1; const gapMax = Math.max(25, diag * 0.12);
+        // enkel over een echte onderbreking heen, en enkel als de lijn daarna nog een flink stuk rechtdoor loopt (geen eindmarkering of label in dezelfde kleur)
+        let run = 0, crossed = false, best2 = 0; const minRun = Math.max(20, diag * 0.03);
+        for (; t < diag; t++) { const x = e.x + ux * t, y = e.y + uy * t; if (x < 0 || y < 0 || x >= w || y >= h) break; if (hit(x, y) && !hm2(x + uy * 7, y - ux * 7) && !hm2(x - uy * 7, y + ux * 7)) { if (t - last > 6) { crossed = true; run = 0; } run++; last = t; if (crossed && run >= minRun) best2 = t; } else if (t - last > gapMax) break; }
+        if (best2) { // tot het einde van dat stuk
+          let tt = best2; for (; tt < diag; tt++) { const x = e.x + ux * tt, y = e.y + uy * tt; if (x < 0 || y < 0 || x >= w || y >= h || !hit(x, y) || hm2(x + uy * 7, y - ux * 7) || hm2(x - uy * 7, y + ux * 7)) break; } best2 = tt - 1; }
+        return best2 > 4 ? { x: e.x + ux * best2, y: e.y + uy * best2 } : e; };
+      if (!window.__noExt) { const n = pts.length; const e0 = extend(pts[0], pts[1]), e1 = extend(pts[n - 1], pts[n - 2]); pts[0] = e0; pts[n - 1] = e1; } }
   }
   else {
     // buitencontour van de gevulde lijn, daarna halve lijndikte naar binnen negeren
@@ -3319,24 +3331,28 @@ function addOcrCandidates(words, segs, totPx) {
 function imgScaleMsg() {
   const sc = scaleXY(); if (!sc) return ''; const c = P().cals[0]; const t = P().traces[0]; const L = t ? pieces(t, sc).reduce((x, p) => x + p.len, 0) : 0;
   const lab = (c) => c.auto === 'korte zijde' ? `korte zijde ${fmt(c.m)} m uit de mail` : c.auto === 'totaal mail' ? `totale lengte ${fmt(c.m)} m uit de mail` : c.auto === 'foto' ? `${fmt(c.m)} m gelezen op de foto` : c.auto === 'totaal' ? `${fmt(c.m)} m ingegeven` : 'eigen schaal';
-  const alt = (S.imgCand || []).length > 1 ? ` Van ${S.imgCand.length} mogelijke schalen (${S.imgCand.map(lab).join(', ')}) nam de app de veilige, met de grootste lengte.` : '';
+  const alt = (S.imgCand || []).length > 1 && !(S.imgCand || []).some(c => c.auto === 'totaal') ? ` Van ${S.imgCand.length} mogelijke schalen (${S.imgCand.map(lab).join(', ')}) nam de app de veilige, met de grootste lengte.` : '';
   return `Schaal automatisch: ${c ? lab(c) : ''}. Tracé ${fmt(L)} m.${alt} Kijk de uiteinden na.`;
 }
 // meerdere mogelijke schalen (korte zijde uit de mail, totale lengte van de foto): neem altijd de veilige, die de grootste lengte geeft
+// Wesley 14/12: een lengte die de gebruiker zelf intypt gaat ALTIJD voor (ook als een maat uit de mail of foto meer zou geven)
 function applyImgScale() {
-  const c = (S.imgCand || []).slice().sort((x, y) => y.m / Math.hypot(y.b.x - y.a.x, y.b.y - y.a.y) - x.m / Math.hypot(x.b.x - x.a.x, x.b.y - x.a.y))[0];
+  const own = (S.imgCand || []).filter(c => c.auto === 'totaal').pop();
+  const c = own || (S.imgCand || []).slice().sort((x, y) => y.m / Math.hypot(y.b.x - y.a.x, y.b.y - y.a.y) - x.m / Math.hypot(x.b.x - x.a.x, x.b.y - x.a.y))[0];
   if (!c) return; const p = P(); p.cals = [c]; p.preset = null; save(); refreshSide(); draw();
 }
 function imageTraceInfo() {
-  const r = S.imgLine; if (!r) return; const sc = scaleXY(); const t = P().traces[0]; if (!t) return;
+  const r0 = S.imgLine; if (!r0) return; const sc = scaleXY(); const t = P().traces[0]; if (!t) return;
+  // Wesley 14/12: rekenen met het tracé zoals het NU ligt (na Aanpassen of verlengen), niet met de lijn die de app eerst vond
+  const r = { pts: t.pts, closed: t.closed, hue: r0.hue };
   const segs = []; const n = r.pts.length, m = r.closed ? n : n - 1;
   for (let i = 0; i < m; i++) { const a = r.pts[i], b = r.pts[(i + 1) % n]; segs.push(Math.hypot((b.x - a.x) * (sc ? sc.sx : 0), (b.y - a.y) * (sc ? sc.sy : 0))); }
   const tot = segs.reduce((x, q) => x + q, 0); const totPx = (() => { let L = 0; for (let i = 0; i < m; i++) { const a = r.pts[i], b = r.pts[(i + 1) % n]; L += Math.hypot(b.x - a.x, b.y - a.y); } return L; })();
   const cal = P().cals[0];
   modal(`<h3>Getekende lijn gevonden op de foto</h3>
     <p>De app vond een ${r.hue} lijn met ${m} stuk${m > 1 ? 'ken' : ''} (${r.closed ? 'gesloten' : 'open'}) en legde het tracé erop.</p>
-    ${sc ? `<p>Schaal: ${cal && cal.auto === 'korte zijde' ? `de kortste zijde = <b>${fmt(cal.m)} m</b> (uit de mail)` : cal && cal.auto === 'totaal' ? `de totale lengte = <b>${fmt(cal.m)} m</b> (ingegeven)` : cal && cal.auto === 'foto' ? `de totale lengte = <b>${fmt(cal.m)} m</b> (gelezen op de foto)` : esc(sc.src)}. Daarmee: ${segs.map(v => fmt(v) + ' m').join(' + ')} = <b>${fmt(tot)} m</b>.${(S.imgCand || []).length > 1 ? ` <span class="okc">Van ${S.imgCand.length} mogelijke schalen nam de app de veilige: die met de grootste lengte, zodat er nooit te weinig materiaal is.</span> <span class="mute">(${S.imgCand.map(c => c.auto + ' ' + fmt(c.m) + ' m: ' + fmt(c.m / Math.hypot(c.b.x - c.a.x, c.b.y - c.a.y) * totPx) + ' m').join(', ')})</span>` : ''} De stuklijst rondt per tracé naar boven af.</p>` : '<p class="warn">Nog geen schaal: geef hieronder een lengte die je kent.</p>'}
-    <p>Staat op de foto de totale lengte van de lijn (bv. de meetlat van Google Earth of Geopunt)? Typ ze hier als de app ze niet zelf kon lezen. Bij meerdere maten neemt de app altijd de veilige (grootste lengte).</p>
+    ${sc ? `<p>Schaal: ${cal && cal.auto === 'korte zijde' ? `de kortste zijde = <b>${fmt(cal.m)} m</b> (uit de mail)` : cal && cal.auto === 'totaal' ? `de totale lengte = <b>${fmt(cal.m)} m</b> (ingegeven)` : cal && cal.auto === 'foto' ? `de totale lengte = <b>${fmt(cal.m)} m</b> (gelezen op de foto)` : esc(sc.src)}. Daarmee: ${segs.map(v => fmt(v) + ' m').join(' + ')} = <b>${fmt(tot)} m</b>.${(S.imgCand || []).length > 1 && !(cal && cal.auto === 'totaal') ? ` <span class="okc">Van ${S.imgCand.length} mogelijke schalen nam de app de veilige: die met de grootste lengte, zodat er nooit te weinig materiaal is.</span> <span class="mute">(${S.imgCand.map(c => c.auto + ' ' + fmt(c.m) + ' m: ' + fmt(c.m / Math.hypot(c.b.x - c.a.x, c.b.y - c.a.y) * totPx) + ' m').join(', ')})</span>` : ''} De stuklijst rondt per tracé naar boven af.</p>` : '<p class="warn">Nog geen schaal: geef hieronder een lengte die je kent.</p>'}
+    <p>Staat op de foto de totale lengte van de lijn (bv. de meetlat van Google Earth of Geopunt)? Typ ze hier als de app ze niet zelf kon lezen. Wat je hier intypt gaat altijd voor; zonder ingetypte lengte neemt de app bij meerdere maten de veilige (grootste lengte).</p>
     <div class="row"><label>Totale lengte van de lijn (m)</label><input id="imTot" style="width:90px" placeholder="bv. 31,70"> <button class="prim" id="imOk">Schaal hierop zetten</button></div>
     ${S.mailLengths.length ? '<div class="row"><span class="mute">Of de kortste zijde is:</span> ' + S.mailLengths.map(v => `<button data-ms="${v}">${fmt(v)} m</button>`).join(' ') + '</div>' : ''}
     <p class="mute" style="font-size:12px">Een luchtfoto is nooit helemaal op schaal: reken op een paar procent verschil. Kijk de uiteinden na (tegen een muur of vrij).</p>
