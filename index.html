@@ -4559,9 +4559,9 @@ function calcLadder(m, opt) { // m = {A, B, C} in mm
   return { fout, waarsch: w, items, g: { H, B, C, nodig, secties: sec, bordes: bl, over, kooi, ringen, strip, beugels: z, laagste, pootTekort, o } };
 }
 
-// Prijzen Vertiladder: prijslijst Installer 2026 (DP Belgium). Wesley 17/12: Installer = verkoopprijs, standaard; optie 25% marge.
+// Prijzen Vertiladder: prijslijst Installer 2026 (DP Belgium). Wesley 17/12: Installer = verkoopprijs.
 const VL_PRIJS = {"Z2SYS620002": 30.67, "WV646450": 30.67, "WV6481200": 61.47, "WV648001": 76.0, "WV646600": 34.67, "WV641001": 18.67, "Z2SYS6471960": 6.8, "Z2SYS6472800": 8.4, "Z2SYS6473920": 11.87, "WV6471960": 34.0, "WV6472800": 42.0, "WV6473920": 59.33, "WV644000": 169.33, "WV648000": 128.67, "WV6100840": 21.4, "WV6101960": 38.0, "WV6102800": 54.67, "WV6103920": 78.8, "WV611000": 10.8, "Z2SYS612000": 0.61, "WV630001": 14.67, "WV630003": 36.53, "WV630002": 49.73, "WV630004": 26.67, "WV630005": 57.47, "WV630000": 64.83, "WV612001": 11.07, "WV612000": 26.13, "WV6231890": 83.2, "WV620001": 100.88, "WV620002": 70.33, "WV6240190": 226.67, "WV6240695": 196.28, "WV6240920": 213.68, "WV6241145": 225.43, "WV620000": 184.67, "WVPR000220": 19.33, "WV817000": 6.91, "WV817100": 9.8, "Z0SYSBVHF48050": 0.27, "Z2SYS623003": 4.5, "WV622000": 112.67, "WV650005": 401.33, "Z2SYS650005": 192.67, "Z2SYS650006": 187.8, "WV650000": 187.67, "WV650001": 131.33, "WV650002": 218.67, "WV619000": 83.56, "WV850063CS": 6.53, "WV830456": 64.67};
-const VL_PRIJS_OPT = { installer: ['Installer-prijs', 1], marge: ['Installer + 25% marge (x 1,3333)', 1 / 0.75] }; // Wesley 17/12: ladderdelen 25% marge, zelfde berekening als 30% = x 1,4286 bij het hekwerk
+const VL_PRIJS_OPT = { installer: ['Installer-prijs (verkoop)', 1] }; // Wesley 17/12: Installer = onze verkoopprijs. Andere prijsopties volgen later; nooit aankoop of marge in de publieke app.
 function ladPrijsMode() { try { const m = localStorage.getItem('evo-meter:ladPrijs'); return VL_PRIJS_OPT[m] ? m : 'installer'; } catch (e) { return 'installer'; } }
 function ladPrijsZet(m) { try { localStorage.setItem('evo-meter:ladPrijs', m); } catch (e) {} }
 function ladPrijs(art) { const p = VL_PRIJS[art]; return p == null ? null : Math.round(p * VL_PRIJS_OPT[ladPrijsMode()][1] * 100) / 100; }
