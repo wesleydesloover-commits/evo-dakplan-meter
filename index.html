@@ -119,6 +119,7 @@ table.sl tr.zero td{color:#c0c4cc}.sl-sum{display:flex;flex-wrap:wrap;gap:6px 18
   </div>
   <div class="grp">
     <button id="bList" class="prim" title="Stuklijst berekenen: staanders, blokken, buizen, hoeken, schroeven">Stuklijst</button>
+    <button id="bUndo" title="Laatste wijziging ongedaan maken (Ctrl+Z)">↶ Ongedaan</button>
     <button id="b3D" title="3D van het dak met hekwerk en ladders, schematisch">3D</button>
     <button id="bLad" title="Ladders op het plan oplijsten met A (hoogte), B (breedte dakrand) en C (dakrandhoogte)">Ladders</button>
     <button id="bPdf" title="Plan met getekend hekwerk als pdf bewaren">Plan exporteren (pdf)</button>
@@ -1738,6 +1739,7 @@ const COLORS = ['#e0611a','#1f6feb','#16a34a','#c026d3','#dc2626','#0891b2','#ca
 const PT_M = 0.0254 / 72; // 1 pt in meter op papier
 
 let pdfjs = null;
+const UNDO = { stack: [], last: null }; // Ctrl+Z
 const S = {
   file: null, fileName: '', fileSize: 0, bytes: null, kind: '',
   pdf: null, pageNum: 1, page: null, vp: null, W: 0, H: 0, img: null,
@@ -1830,6 +1832,7 @@ async function openFile(file) {
   S.lastZoom = null;
   if (/\.(msg|eml)$/i.test(file.name)) { await openMail(file); return; }
   S.file = file; S.fileName = file.name; S.fileSize = file.size;
+  UNDO.stack = []; UNDO.last = null; S.delen = null;
   S.lad = []; S.ladWeg = []; S.snedes = []; S.secs = []; $('secPanel').style.display = 'none'; S.secLv = []; S.pages = {}; S.autoByPage = {}; S.dimByPage = {}; S.skipByPage = {}; S.sel = -1; S.draft = null; S.cal = null; S.meas = null; S.pageNum = 1;
   const isPdf = /pdf$/i.test(file.type) || /\.pdf$/i.test(file.name);
   setHint('Plan laden…');
@@ -2442,6 +2445,17 @@ function dblMask() {
 }
 // ---- Dak in delen (gescheiden door een muur of lijn): vragen of ze even hoog liggen ----
 function pipPoly(q, poly) { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const A = poly[i], B = poly[j]; if ((A.y > q.y) !== (B.y > q.y) && q.x < (B.x - A.x) * (q.y - A.y) / (B.y - A.y) + A.x) c = !c; } return c; }
+// strengere muur-test voor de delen van een dak: de lijn moet over minstens de helft van haar EIGEN lengte een evenwijdige partner hebben
+// op 8-80 cm, en die partner is geen lichtgrijze arcering of hulplijn (noklijn van 59 m naast een grijs raster van 11 m werd een muur)
+function muurLijn(i, anno) { const sc = scaleXY(); if (!sc) return true; const u = 1 / sc.sx, sg = S.segs; S.__muur = S.__muur && S.__muur.segs === sg ? S.__muur : { segs: sg, m: new Map() }; if (S.__muur.m.has(i)) return S.__muur.m.get(i);
+  const licht = (st) => { const c = st.color || '#000000'; if (!/^#[0-9a-f]{6}$/i.test(c)) return false; return Math.min(parseInt(c.slice(1, 3), 16), parseInt(c.slice(3, 5), 16), parseInt(c.slice(5, 7), 16)) > 200; };
+  const x1 = sg[4*i], y1 = sg[4*i+1], x2 = sg[4*i+2], y2 = sg[4*i+3], L = Math.hypot(x2 - x1, y2 - y1); let ok = L < 0.3 * u; // korte stukjes (bogen, Tekla): niet strenger maken
+  if (!ok) { const vx = (x2 - x1) / L, vy = (y2 - y1) / L; const iv = [];
+    for (const j of segsNear((x1 + x2) / 2, (y1 + y2) / 2, L / 2 + 0.8 * u)) { if (j === i) continue; const st = S.styles[S.sty[j]]; if (st.kind !== 's' || licht(st) || anno(j)) continue;
+      const a1 = sg[4*j], b1 = sg[4*j+1], a2 = sg[4*j+2], b2 = sg[4*j+3], L2 = Math.hypot(a2 - a1, b2 - b1); if (L2 < 1e-6 || Math.abs(((a2 - a1) * vx + (b2 - b1) * vy) / L2) < 0.999) continue;
+      const pd = Math.abs(-(a1 - x1) * vy + (b1 - y1) * vx); if (pd < 0.08 * u || pd > 0.8 * u) continue; const t1 = (a1 - x1) * vx + (b1 - y1) * vy, t2 = (a2 - x1) * vx + (b2 - y1) * vy; iv.push([Math.max(0, Math.min(t1, t2)), Math.min(L, Math.max(t1, t2))]); }
+    iv.sort((a, b) => a[0] - b[0]); let cov = 0, e = -1; for (const [a, b] of iv) { if (b <= e) continue; cov += b - Math.max(a, e); e = b; } ok = cov >= 0.5 * L; }
+  S.__muur.m.set(i, ok); return ok; }
 function roofParts() {
   const sc = scaleXY(); const A = S.auto; if (!sc || !A || !A.poly || S.kind !== 'pdf') return [];
   const m2 = sc.sx * sc.sx; const tot = polyAP(A.poly).A * m2;
@@ -2450,47 +2464,93 @@ function roofParts() {
   const len = (i) => Math.max(Math.hypot(sg[4*i+2] - sg[4*i], sg[4*i+3] - sg[4*i+1]), S.chain ? S.chain[i] : 0);
   dblMask();
   const cell = Math.max(Math.max(S.W, S.H) / 1500, 0.08 / sc.sx);
-  const fb = findBuildings({ chain: S.chain, close: Math.max(1, Math.ceil(0.35 / sc.sx / cell)), W: S.W, H: S.H, cell, segs: S.segs, sty: S.sty, minLen: 1.0 * u, minA: 1.5 * u * u, useStyle: (i) => okS(i) && S.__dbl[i] });
+  // dunne gekleurde lijnen (assen, nok- en afschotlijnen, Wesley 17/12) zijn geen muur, ook al ligt er een lijn evenwijdig naast
+  const kleur = (st) => { const c = st.color || '#000000'; if (!/^#[0-9a-f]{6}$/i.test(c)) return false; const r = parseInt(c.slice(1, 3), 16), g = parseInt(c.slice(3, 5), 16), b = parseInt(c.slice(5, 7), 16); return Math.max(r, g, b) - Math.min(r, g, b) > 90; };
+  const anno = (i) => { const st = S.styles[S.sty[i]]; return st.dash || (kleur(st) && st.width < 0.3); };
+  const fb = findBuildings({ chain: S.chain, close: Math.max(1, Math.ceil(0.35 / sc.sx / cell)), W: S.W, H: S.H, cell, segs: S.segs, sty: S.sty, minLen: 1.0 * u, minA: 1.5 * u * u, useStyle: (i) => okS(i) && S.__dbl[i] && !anno(i) && muurLijn(i, anno) });
   const seeds = []; fb.blobs.forEach(bl => bl.seeds.forEach(q => seeds.push(Object.assign({}, q, { bid: bl.id }))));
   S.__pfb = { fb, cell };
-  const parts = seeds.filter(q => pipPoly(q, A.poly) && q.a * m2 >= Math.max(40, 0.08 * tot));
+  const parts = seeds.filter(q => pipPoly(q, A.poly) && q.a * m2 >= Math.max(15, 0.03 * tot));
   S.__parts = parts.map(q => Math.round(q.a * m2)) + ' / ' + Math.round(tot);
   return parts;
 }
 
 function checkRoofParts() {
   if ($('modal').style.display === 'block') { setTimeout(checkRoofParts, 500); return; }
-  const parts = roofParts(); if (parts.length < 2 || parts.length > 6) return;
-  const sc0 = scaleXY(); const m2 = sc0.sx * sc0.sx; if (parts.reduce((t, q) => t + q.a * m2, 0) < 0.6 * polyAP(S.auto.poly).A * m2) return; // delen maken het dak niet uit: niet vragen
+  const parts = roofParts(); if (!parts.length || parts.length > 6) return;
+  const sc0 = scaleXY(); const m2 = sc0.sx * sc0.sx, totA0 = polyAP(S.auto.poly).A * m2, som = parts.reduce((t, q) => t + q.a * m2, 0);
+  // Wesley 17/12: één grote hal met lagere bijgebouwen errond. De bijgebouwen zijn in kleine lokalen verdeeld en tellen niet als deel: rest = het tracé zonder de hal
+  const rest = parts.length === 1 && som >= 0.35 * totA0 && som <= 0.88 * totA0; if (parts.length === 1 && !rest) return;
+  if (som < 0.6 * totA0 && !rest) return; // delen maken het dak niet uit: niet vragen
   const sc = scaleXY(); const { fb, cell } = S.__pfb; const u = 1 / sc.sx;
   const polys = parts.map(q => { const r = autoTraceRegion({ W: S.W, H: S.H, cell, seeds: [], sty: S.sty, pre: Object.assign(fb.blobMask(q.bid, 0, 0, new Set([q.k])), { cell, close: Math.max(1, Math.ceil(0.35 / sc.sx / cell)), open: 2 }) });
     if (!r.ok) return null; const pl = cleanPoly(r.poly, 0.3 * u, 0.2 * u); const pa = polyAP(pl).A; return pa >= 0.5 * q.a && pa <= 1.6 * q.a ? pl : null; }).filter(Boolean);
-  const totA = polyAP(S.auto.poly).A; if (polys.reduce((t, p) => t + polyAP(p).A, 0) < 0.6 * totA) return; if (polys.length < 2) return;
-  S.hlPolys = polys; draw();
-  modal(`<h3>Dit dak bestaat uit ${polys.length} delen</h3>
-    <p>Op het plan staat een muur of lijn tussen ${polys.length === 2 ? 'beide' : 'de'} delen (blauw aangeduid). Liggen ze even hoog?</p>
+  const totA = polyAP(S.auto.poly).A; if (!rest && polys.reduce((t, p) => t + polyAP(p).A, 0) < 0.6 * totA) return; if (polys.length < (rest ? 1 : 2)) return;
+  S.hlPolys = polys; S.delen = { polys, rest, ids: ((S.auto && S.auto.ids) || []).slice(), page: S.pageNum, open: true }; draw();
+  if (delenAuto()) return;
+  if (rest) { S.hlPolys = null; draw(); return; } // hal met bijgebouwen: enkel zelf beslissen als de gevels het bewijzen (kooiladder vanaf een lager dak), niet vragen
+  modal((rest ? `<h3>Dit dak heeft een hoofddak en kleinere delen errond</h3>
+    <p>Het blauwe deel is door een muur of opstand gescheiden van de rest (bijgebouwen, luifels). Liggen ze even hoog?</p>` : `<h3>Dit dak bestaat uit ${polys.length} delen</h3>
+    <p>Op het plan staat een muur of lijn tussen ${polys.length === 2 ? 'beide' : 'de'} delen (blauw aangeduid). Liggen ze even hoog?</p>`) + `
     <p class="mute" style="font-size:12.5px">Hulp: een lager dak stopt meestal tegen het hogere dak, het hogere dak loopt ononderbroken rond. Een kooiladder of trap tussen 2 delen wijst op een hoogteverschil. Twijfel je? Vraag een <b>snedeplan</b> op en open het met <b>Snedeplan erbij</b>.</p>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
       <button class="prim" data-pv="even">Even hoog: één tracé rondom (zoals nu)</button>
-      <button data-pv="diff">Niet even hoog: ik klik het hoogste deel aan</button>
+      ${rest ? '<button data-pv="hoofd">Blauw deel hoger, de rest lager</button>' : '<button data-pv="diff">Niet even hoog: ik klik het hoogste deel aan</button>'}
     </div>${S.secLv && S.secLv.length ? `<p style="margin-top:10px;font-size:12.5px"><b>Peilen uit je snedeplan:</b> ${S.secLv.map(fmtPeil).join(' · ')}</p>` : ''}`);
-  document.querySelectorAll('#modalCard [data-pv]').forEach(bt => bt.onclick = () => { const v = bt.dataset.pv; S.hlPolys = null; closeModal();
+  document.querySelectorAll('#modalCard [data-pv]').forEach(bt => bt.onclick = () => { const v = bt.dataset.pv; S.hlPolys = null; closeModal(); if (S.delen) S.delen.open = false;
+    if (v === 'hoofd') { delenToepassen(0); return; }
     if (v === 'diff') { S.partIds = ((S.auto && S.auto.ids) || []).slice(); S.partPolys = polys; setMode('highest'); setHint('Klik op het hoogste deel van het dak. Dat deel krijgt rondom hekwerk, de lagere delen enkel waar ze niet tegen het hogere deel liggen.'); }
     else { draw(); setHint('Even hoog: het tracé rondom blijft zoals het is.'); } });
 }
 function pickHighest(w) {
   const polys = S.partPolys || []; const hi = polys.findIndex(p => pipPoly(w, p));
   if (hi < 0) { setHint('Klik binnen één van de blauw aangeduide delen.'); return; }
-  const sc = scaleXY(); const u = 1 / sc.sx; const p = P();
-  // het voorstel van het hele dak weg, dan hoogste deel rondom en de andere delen zonder de kant tegen het hogere deel
-  const ids = new Set(S.partIds || []); p.traces = p.traces.filter(t => !ids.has(t.id));
-  const hiT = newTrace(polys[hi], true); let made = 1;
-  polys.forEach((poly, k) => { if (k === hi) return; const fr = freeRuns(poly, true, nearPolys([{ pts: polys[hi], closed: true }], 1.6 * u), u);
-    if (!fr) { newTrace(poly, true); made++; return; }
-    for (const r of fr.runs) { const t = newTrace(r.pts, false); t.start = 'Muur - kunststof eindstuk'; t.end = 'Muur - kunststof eindstuk'; made++; } });
-  S.partPolys = null; save(); refreshSide(); setMode('pan'); draw();
-  setHint(`Hoogste deel rondom, lagere delen tegen het hogere deel weggelaten: ${made} tracés. Liggen er nog delen op een andere hoogte, gebruik Lager dak erbij.`);
+  delenToepassen(hi, polys, S.partIds); setMode('pan');
 }
+// hoogste deel rondom, de andere delen zonder de kant tegen het hogere deel. Bij 'rest' (hal met bijgebouwen) zijn de andere delen: het hele tracé min de hal.
+function delenToepassen(hi, polys, ids0) { const D = S.delen || {}; polys = polys || D.polys || []; ids0 = ids0 || D.ids || [];
+  const sc = scaleXY(); const u = 1 / sc.sx; const p = P(); const ids = new Set(ids0);
+  S.delenTerug = { page: S.pageNum, traces: p.traces.filter(t => ids.has(t.id)).map(t => JSON.parse(JSON.stringify(t))) };
+  const heel = p.traces.find(t => ids.has(t.id) && t.closed); p.traces = p.traces.filter(t => !ids.has(t.id));
+  if (D.rest && heel) { polys = polys.slice(); polys[hi] = rechtHal(polys[hi], heel.pts, u); }
+  const hiT = newTrace(polys[hi], true); hiT.niveau = 'hoog'; let made = 1;
+  const andere = D.rest && heel ? [heel.pts] : polys.filter((q, k) => k !== hi);
+  andere.forEach(poly => { const fr = freeRuns(poly, true, nearPolys([{ pts: polys[hi], closed: true }], 1.6 * u), u);
+    if (!fr) { const t = newTrace(poly, true); t.niveau = 'laag'; made++; return; }
+    for (const r of fr.runs) { if (r.pts.length < 2) continue; const t = newTrace(r.pts, false); t.start = 'Muur - kunststof eindstuk'; t.end = 'Muur - kunststof eindstuk'; t.niveau = 'laag'; made++; } });
+  S.partPolys = null; S.hlPolys = null; if (S.delen) S.delen.open = false; save(); refreshSide(); draw();
+  setHint(`Hoogste deel rondom, lagere delen tegen het hogere deel weggelaten: ${made} tracés. Liggen er nog delen op een andere hoogte, gebruik Lager dak erbij.`); return made;
+}
+// Hal (bijna) rechthoekig: het gevonden vak ligt aan de binnenkant van de dakopstand en springt in rond technische zones.
+// Dan: de omhullende rechthoek, en elke zijde naar buiten tot op de dakrand van het tracé rondom (tot 1,5 m), want we meten op de buitenkant.
+function rechtHal(poly, heel, u) { const xs = poly.map(q => q.x), ys = poly.map(q => q.y); let x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  if (polyAP(poly).A < 0.8 * (x1 - x0) * (y1 - y0)) return poly; // geen rechthoek: laten zoals gevonden
+  // hoe ver de buitenkant mag liggen: breedte dakrand B uit de doorsneden (+20 cm), anders 1 m
+  const Bs = (S.snedes || []).flatMap(q => (q.dakranden || []).map(d => d.B)).filter(b => b > 0.1 && b < 1.5).sort((a, b) => a - b), maxB = (Bs.length ? Bs[Math.floor(Bs.length / 2)] + 0.2 : 1) * u;
+  const sg = S.segs, ok = (i) => S.styles[S.sty[i]].kind === 's' && !(S.frame && S.frame[i]);
+  const zij = (hor, v, dir, lo, hi) => { let best = v; const L = hi - lo;
+    for (let i = 0; i < sg.length / 4; i++) { if (!ok(i)) continue; const a = { x: sg[4*i], y: sg[4*i+1] }, b = { x: sg[4*i+2], y: sg[4*i+3] };
+      if (hor ? Math.abs(a.y - b.y) > 0.02 * u : Math.abs(a.x - b.x) > 0.02 * u) continue; const w = hor ? (a.y + b.y) / 2 : (a.x + b.x) / 2, d = (w - v) * dir; if (d <= 0.02 * u || d > maxB) continue;
+      const o = hor ? Math.min(Math.max(a.x, b.x), hi) - Math.max(Math.min(a.x, b.x), lo) : Math.min(Math.max(a.y, b.y), hi) - Math.max(Math.min(a.y, b.y), lo); if (o < 0.5 * L) continue; if ((w - best) * dir > 0) best = w; }
+    return best; };
+  const nx0 = zij(false, x0, -1, y0, y1), nx1 = zij(false, x1, 1, y0, y1), ny0 = zij(true, y0, -1, x0, x1), ny1 = zij(true, y1, 1, x0, x1);
+  return [{ x: nx0, y: ny0 }, { x: nx1, y: ny0 }, { x: nx1, y: ny1 }, { x: nx0, y: ny1 }]; }
+// Wesley 17/12: met gevels/doorsneden en ladders beslist de app zelf. Een kooiladder die vertrekt op een dak (vertrek > 0,5 m) naast het grootste deel
+// wijst op een lager dak ernaast: het grootste deel is het hoogste. Anders blijft de vraag.
+function delenAuto() { const D = S.delen; if (!D || !D.open || D.page !== S.pageNum) return false; try { ladVul(); } catch (e) { console.error(e); }
+  const sc = scaleXY(); if (!sc) return false; const u = 1 / sc.sx;
+  const hi = D.polys.reduce((b, q, k) => polyAP(q).A > polyAP(D.polys[b]).A ? k : b, 0), H = D.polys[hi];
+  const dRand = (w) => { let m = Infinity; for (let i = 0; i < H.length; i++) { const a = H[i], b = H[(i + 1) % H.length], dx = b.x - a.x, dy = b.y - a.y, L2 = dx * dx + dy * dy || 1, t = Math.max(0, Math.min(1, ((w.x - a.x) * dx + (w.y - a.y) * dy) / L2)); m = Math.min(m, Math.hypot(w.x - a.x - t * dx, w.y - a.y - t * dy)); } return m; };
+  const klim = (S.lad || []).filter(l => l.page === S.pageNum && l.x != null && l.type !== 'OB-BRUG' && l.vertrek != null && l.vertrek > 0.5 && l.rand != null && l.rand - l.vertrek >= 1 && (!pipPoly(l, H) || dRand(l) < 3 * u) && dRand(l) < 3 * u);
+  if (!klim.length) return false;
+  const lv = [...new Set(klim.map(l => fmtPeil(l.vertrek)))].join(', '), rv = fmtPeil(klim[0].rand);
+  if ($('modal').style.display === 'block' && /delen|hoofddak/.test($('modalCard').innerText)) closeModal();
+  const made = delenToepassen(hi);
+  modal(`<h3>Hoger en lager dak: zelf beslist</h3><p>De app las in de gevels ${klim.length} kooiladder${klim.length > 1 ? 's' : ''} die vertrek${klim.length > 1 ? 'ken' : 't'} op een lager dak (${lv}) en aankom${klim.length > 1 ? 'en' : 't'} op de dakrand ${rv}. Het blauwe deel is dus het hoogste dak: rondom hekwerk. De lagere daken kregen een eigen tracé dat stopt tegen het hogere dak (${made - 1} tracé${made > 2 ? 's' : ''}).</p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"><button class="prim" onclick="closeModal()">Klopt</button><button id="dlTerug">Toch even hoog: één tracé rondom</button><button id="dlGeenLaag">Geen hekwerk op de lagere daken</button></div>`);
+  $('dlTerug').onclick = () => { const T = S.delenTerug; if (!T) return; const p = S.pages[T.page]; p.traces = p.traces.filter(t => !t.niveau).concat(T.traces); save(); refreshSide(); draw(); closeModal(); setHint('Terug naar één tracé rondom.'); };
+  $('dlGeenLaag').onclick = () => { const p = P(); p.traces = p.traces.filter(t => t.niveau !== 'laag'); save(); refreshSide(); draw(); closeModal(); setHint('Enkel hekwerk op het hoogste dak.'); };
+  return true; }
 
 function fmtPeil(v) { return (v > 0 ? '+' : '') + fmt(v, 2); }
 // met een snedeplan: peil van beide daken kiezen, de app beslist dan hoger/lager
@@ -2691,6 +2751,7 @@ window.addEventListener('keydown', e => {
   if (k === 'escape') { S.draft = null; S.cal = null; S.meas = null; draw(); setHint(modeHint()); }
   else if (k === 'enter' && S.draft) finishDraft();
   else if ((k === 'backspace' || (k === 'z' && (e.ctrlKey || e.metaKey))) && S.draft) { S.draft.pts.pop(); if (!S.draft.pts.length) S.draft = null; draw(); e.preventDefault(); }
+  else if (k === 'z' && (e.ctrlKey || e.metaKey)) { undo(); e.preventDefault(); }
   else if (k === 'delete' && S.mode === 'edit' && S.sel >= 0) { removeTrace(S.sel); }
   else if (k === 'f') fit();
   else if (k === 'h') setMode('pan'); else if (k === 'k') setMode('cal'); else if (k === 'm') setMode('measure');
@@ -2982,6 +3043,11 @@ function ladAnswer(c, ans) { const fb = ladFb(); const pk = planKey(); const i =
   const rec = { plan: pk, x: Math.round(c.x), y: Math.round(c.y), r: +c.r.toFixed(1), diam_m: c.diam, boog_graden: c.run, muur_m: c.wd, type: c.type || 'KOOI', lengte_m: c.len || null, breedte_m: c.breed || null, answer: ans, datum: new Date().toISOString().slice(0, 10), uitsnede: c.crop };
   if (i >= 0) fb[i] = rec; else fb.push(rec); try { localStorage.setItem(LAD_KEY, JSON.stringify(fb)); } catch (e) { rec.uitsnede = ''; localStorage.setItem(LAD_KEY, JSON.stringify(fb)); } c.answer = ans; }
 function ladExport() { const fb = ladFb(); const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(fb, null, 1)], { type: 'application/json' })); a.download = 'kooiladders_feedback.json'; a.click(); }
+// Wesley 17/12: niet de grootte van het icoon tonen (leek een ladderlengte), wel de hoogte uit de gevels
+function ladHoogteTxt(c) { const sc = scaleXY(), u = sc ? 1 / sc.sx : 1; const l = (S.lad || []).find(q => q.page === S.pageNum && q.x != null && Math.hypot(q.x - c.x, q.y - c.y) < 0.6 * u);
+  if (l && l.type === 'OB-BRUG') return l.over != null ? `overbrugt ± ${fmt(l.over, 2)} m` : 'afstand: open gevels/doorsneden';
+  if (l && l.A != null) return `A ${fmt(l.A, 2)} m${l.vertrek != null && l.rand != null ? ` (${fmtPeil(l.vertrek)} tot ${fmtPeil(l.rand)})` : ''}`;
+  return 'hoogte: open gevels/doorsneden'; }
 function ladderNote() {
   const el = $('ladderNote'); if (!el) return; const hits = [];
   if (S.kind === 'pdf') { for (const t of titleLines()) if (/kooi\s*ladder|ladder|kooitrap|rugbeschermer/i.test(t.s) && !hits.some(h => h.s === t.s)) hits.push({ s: t.s, x: t.x, y: t.y }); }
@@ -2995,7 +3061,7 @@ function ladderNote() {
   const tel = {}; ic.forEach(c => { if (c.naam) tel[c.naam] = (tel[c.naam] || 0) + 1; }); if (Object.keys(tel).length) h += `<div style="margin-top:4px">Gevonden: ${Object.keys(tel).map(k => `<b>${tel[k]}x</b> ${esc(k)}`).join(', ')}. Maten zijn opgemeten op het plan, hoogtes staan er niet op.</div>`;
   if (hits.length) h += `<div style="margin-top:4px">Tekst: ${hits.slice(0, 3).map(x => '"' + esc(x.s.slice(0, 60)) + '"').join(', ')} <a href="#" id="ladGo">Toon</a></div>`;
   if (ic.length) h += `<div style="margin-top:6px">${ic.length === 1 ? 'Dit icoon lijkt' : 'Deze iconen lijken'} op een ladder, kooi of overstap (bovenaanzicht). Klopt dat? Je antwoord wordt onthouden.</div><div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:4px">` +
-    ic.slice(0, 12).map((c, i) => `<div style="text-align:center;font-size:12px"><img src="${c.crop}" width="96" height="96" style="border:1px solid #ccc;background:#fff;cursor:pointer" data-cg="${i}" title="Toon op het plan"><br>` + (c.naam ? `${esc(c.naam)}<br><span style="color:#666">± ${String(c.len).replace('.', ',')} m lang</span><br>` : '') +
+    ic.slice(0, 12).map((c, i) => `<div style="text-align:center;font-size:12px"><img src="${c.crop}" width="96" height="96" style="border:1px solid #ccc;background:#fff;cursor:pointer" data-cg="${i}" title="Toon op het plan"><br>` + (c.naam ? `${esc(c.naam)}<br><span style="color:#666">${ladHoogteTxt(c)}</span><br>` : '') +
       (c.answer === 'ja' ? '<b style="color:#15803d">✓ klopt</b>' : `<button data-cy="${i}" style="padding:1px 6px">Ja</button> <button data-cn="${i}" style="padding:1px 6px">Nee</button>`) + '</div>').join('') + '</div>';
   h += `<div style="margin-top:8px"><button class="prim" id="ladMaat">Ladders opmeten (A, B, C)</button></div>`;
   h += `<div style="margin-top:6px;font-size:11px;color:#666">Antwoorden blijven bewaard in deze browser (${ladFb().length}). <a href="#" id="ladExp">Exporteer</a> om ze door te sturen als trainingsvoorbeelden.</div>`;
@@ -4217,7 +4283,13 @@ function download(blob, name) { const a = document.createElement('a'); a.href = 
 // ---------- bewaren ----------
 function projectJson() { return { app: 'evo-dakplan-meter', v: 1, file: S.fileName, size: S.fileSize, pages: S.pages, manual: S.manual, ladders: S.lad, ladWeg: S.ladWeg || [], saved: new Date().toISOString() }; }
 function storeKey() { return 'evo-meter:' + S.fileName + ':' + S.fileSize; }
-function save() { try { localStorage.setItem(storeKey(), JSON.stringify(projectJson())); } catch (e) {} }
+// Ctrl+Z (Wesley 17/12): elke bewaarde wijziging aan de tracés kan terug, tot 60 stappen
+function undoSnap() { return JSON.stringify({ pages: S.pages, manual: S.manual, lad: S.lad, ladWeg: S.ladWeg || [] }); }
+function save() { try { const cur = undoSnap(); if (UNDO.last != null && cur !== UNDO.last) { UNDO.stack.push(UNDO.last); if (UNDO.stack.length > 60) UNDO.stack.shift(); } UNDO.last = cur; } catch (e) {}
+  try { localStorage.setItem(storeKey(), JSON.stringify(projectJson())); } catch (e) {} }
+function undo() { if (!UNDO.stack.length) { setHint('Niets meer om ongedaan te maken.'); return; } const st = JSON.parse(UNDO.stack.pop());
+  S.pages = st.pages; S.manual = st.manual; S.lad = st.lad; S.ladWeg = st.ladWeg; UNDO.last = undoSnap(); S.sel = -1; S.draft = null; S.hlPolys = null;
+  try { localStorage.setItem(storeKey(), JSON.stringify(projectJson())); } catch (e) {} refreshSide(); draw(); setHint(`Ongedaan gemaakt.${UNDO.stack.length ? ' Nog ' + UNDO.stack.length + ' stap' + (UNDO.stack.length > 1 ? 'pen' : '') + ' terug mogelijk (Ctrl+Z).' : ''}`); }
 function restoreData() { let data = null; try { data = JSON.parse(localStorage.getItem(storeKey()) || 'null'); } catch (e) {} return data && (Object.values(data.pages || {}).some(p => (p.traces || []).length || (p.cals || []).length) || (data.manual || []).length) ? data : null; }
 function hasRestore() { return !!restoreData(); }
 function offerRestore() {
@@ -4272,7 +4344,7 @@ function help() {
   <ul><li>Online: <a href="https://cloudconvert.com/dwg-to-pdf" target="_blank" rel="noopener">CloudConvert DWG naar PDF</a>. Let op: het plan wordt dan naar een externe dienst gestuurd; doe dat niet bij vertrouwelijke plannen.</li>
   <li>Op je pc, gratis van Autodesk: <a href="https://www.autodesk.com/eu/products/dwg/viewers" target="_blank" rel="noopener">DWG TrueView</a> (Windows), afdrukken naar pdf. Kies afdrukken op schaal (bv. 1:100), dan kan je hier de schaal kiezen.</li>
   <li>Of vraag de architect om een pdf. Een pdf rechtstreeks uit het tekenprogramma is het beste: dan werkt snappen.</li></ul>
-  <p class="mute">Alles gebeurt in je eigen browser. Het plan wordt nergens naartoe gestuurd. EVO Dakplan Meter v1.11.0, gebouwd met PDF.js (Apache 2.0), tesseract.js (Apache 2.0), pdf-lib (MIT) en msgreader (Apache 2.0).</p>
+  <p class="mute">Alles gebeurt in je eigen browser. Het plan wordt nergens naartoe gestuurd. EVO Dakplan Meter v1.12.0, gebouwd met PDF.js (Apache 2.0), tesseract.js (Apache 2.0), pdf-lib (MIT) en msgreader (Apache 2.0).</p>
   <button class="prim" onclick="closeModal()">Sluiten</button>`);
 }
 
@@ -4530,27 +4602,34 @@ function d3Mesh() { const v = [];
   const blok = (c, ax, az, hw, hd, y0, y1, k) => { const P = (s, t, y) => [c[0] + ax[0]*s + az[0]*t, y, c[1] + ax[1]*s + az[1]*t]; const C = [[-hw,-hd],[hw,-hd],[hw,hd],[-hw,hd]];
     quad(P(...C[0], y1), P(...C[1], y1), P(...C[2], y1), P(...C[3], y1), k); for (let i = 0; i < 4; i++) { const a = C[i], b = C[(i + 1) % 4]; quad(P(...a, y0), P(...b, y0), P(...b, y1), P(...a, y1), k); } };
   const alu = [0.78, 0.8, 0.83], gw = [0.33, 0.34, 0.36], muur = [0.86, 0.83, 0.78], rand = [0.62, 0.6, 0.57], dak = [0.55, 0.58, 0.6], grond = [0.74, 0.77, 0.71];
-  const sc = scaleXY(), pg = S.pages[S.pageNum], tr = sc && pg ? pg.traces.filter(t => !t.manual && t.pts && t.pts.length > 1) : []; const H = D3.H, C = D3.C, Hr = H - C;
+  const sc = scaleXY(), pg = S.pages[S.pageNum], tr = sc && pg ? pg.traces.filter(t => !t.manual && t.pts && t.pts.length > 1) : []; const H0 = D3.H, C = D3.C, Hr0 = H0 - C, H = H0;
   const M = (p) => [p.x * sc.sx, p.y * sc.sy]; let xs = [], zs = [];
-  for (const t of tr) { const P = t.pts.map(M); P.forEach(p => { xs.push(p[0]); zs.push(p[1]); });
+  for (const t of tr) { const laag = t.niveau === 'laag' && D3.Hl != null, H = laag ? D3.Hl + 0.3 : H0, Hr = laag ? D3.Hl : Hr0; const P = t.pts.map(M); P.forEach(p => { xs.push(p[0]); zs.push(p[1]); });
     const n = P.length, segs = t.closed ? n : n - 1;
     for (let i = 0; i < segs; i++) { const a = P[i], b = P[(i + 1) % n]; quad([a[0], 0, a[1]], [b[0], 0, b[1]], [b[0], H, b[1]], [a[0], H, a[1]], muur); // gevel tot bovenkant dakrand
-      const d = [b[0] - a[0], b[1] - a[1]], L = Math.hypot(...d) || 1, nr = [-d[1] / L * t.side, d[0] / L * t.side], w = 0.25; // dakrand (opstand) naar het dak toe
+      const d = [b[0] - a[0], b[1] - a[1]], L = Math.hypot(...d) || 1, nr = [-d[1] / L * t.side, d[0] / L * t.side], w = D3.B || 0.3; // dakrand (opstand) naar het dak toe
       const a2 = [a[0] + nr[0]*w, a[1] + nr[1]*w], b2 = [b[0] + nr[0]*w, b[1] + nr[1]*w]; quad([a[0], H, a[1]], [b[0], H, b[1]], [b2[0], H, b2[1]], [a2[0], H, a2[1]], rand); quad([a2[0], Hr, a2[1]], [b2[0], Hr, b2[1]], [b2[0], H, b2[1]], [a2[0], H, a2[1]], rand); }
     // dakvlak, ook bij een open tracé: de open kant ligt tegen een ander gebouw of een muur, het dak loopt er wel door
     if (P.length >= 3) { for (const [i, j, k] of oorKnip(P)) { const A = P[i], B = P[j], K = P[k]; quad([A[0], Hr, A[1]], [B[0], Hr, B[1]], [K[0], Hr, K[1]], [K[0], Hr, K[1]], dak); } }
-    // hekwerk: stijlen, 2 buizen, voeten met blokken (zelfde posities als op het plan en in de stuklijst)
-    const g = hekwerkGeom(t, sc); const yb = Hr, y1 = Hr + 1.1, y2 = Hr + 0.55; const off = 0.06;
-    for (const q of g.posts) { const c = [q.p.x + q.nrm.x * off, q.p.y + q.nrm.y * off]; buis([c[0], Math.min(yb, H), c[1]], [c[0], y1, c[1]], 0.02, alu);
-      const e = [q.p.x + q.nrm.x * 0.62, q.p.y + q.nrm.y * 0.62]; buis([c[0], yb + 0.03, c[1]], [e[0], yb + 0.03, e[1]], 0.015, alu, 6);
-      for (let k = 0; k < q.blocks; k++) { const b0 = 0.62 + k * 0.31 + 0.145; blok([q.p.x + q.nrm.x * b0, q.p.y + q.nrm.y * b0], [q.d.x, q.d.y], [q.nrm.x, q.nrm.y], 0.18, 0.145, yb, yb + 0.1, gw); } }
-    for (let r = 0; r < g.rails.length; r += 2) { const pl = g.rails[r].map(p => { const m = M(p); return m; });
-      // buizen op de lijn van de stijlen
-      for (let i = 1; i < pl.length; i++) { const a = pl[i - 1], b = pl[i], d = [b[0] - a[0], b[1] - a[1]], L = Math.hypot(...d) || 1, nr = [-d[1] / L * t.side, d[0] / L * t.side]; const A = [a[0] + nr[0]*(off+0.03), a[1] + nr[1]*(off+0.03)], B = [b[0] + nr[0]*(off+0.03), b[1] + nr[1]*(off+0.03)];
-        for (const y of [y1, y2]) buis([A[0], y, A[1]], [B[0], y, B[1]], 0.02, alu); } } }
+    // hekwerk volgens fiche EVO zelfdragend (Delta Plus): leuning Ø45 op 1109 mm, tussenleuning Ø35 435 mm lager, steunpoot 1629 mm naar het dak toe,
+    // blokken van 313 mm op het einde van de steunpoot (2 per tussensteun, 3 aan een uiteinde), hellend: stijl 25° (530 mm uit), neerklapbaar: schoor tot 900 mm
+    const g = hekwerkGeom(t, sc), key = drawSysKey(); const yb = Hr, yT = Hr + 1.109, yK = yT - 0.435, off = (D3.B || 0.3) + 0.05, VP = 1.629, BL = 0.313, BW = 0.40, BH = 0.13;
+    const P2 = (q, a, b) => [q.p.x + q.d.x * a + q.nrm.x * b, q.p.y + q.d.y * a + q.nrm.y * b];
+    const lijn = []; // waar de leuningen aan de stijlen hangen, per stijl (voor de buizen)
+    for (const q of g.posts) { const c = P2(q, 0, off), top = key === 'zh' ? P2(q, 0, off + 0.53) : c;
+      buis([c[0], yb + 0.05, c[1]], [top[0], yT + 0.02, top[1]], 0.022, alu); // stijl (hellend: 25° naar het dak)
+      blok(c, [q.d.x, q.d.y], [q.nrm.x, q.nrm.y], 0.06, 0.08, yb, yb + 0.06, alu); // voetstuk
+      const e = P2(q, 0, off + VP); buis([c[0], yb + 0.035, c[1]], [e[0], yb + 0.035, e[1]], 0.02, alu, 6); // steunpoot
+      if (key === 'nk') { const sp = P2(q, 0, off + 0.9); buis([c[0], yK, c[1]], [sp[0], yb + 0.04, sp[1]], 0.016, alu, 6); }
+      for (let k = 0; k < q.blocks; k++) { const b1 = off + VP - k * BL - BL / 2; blok(P2(q, 0, b1), [q.d.x, q.d.y], [q.nrm.x, q.nrm.y], BW / 2, BL / 2 - 0.004, yb, yb + BH, gw); }
+      lijn.push({ q, top }); }
+    const kn = (a, y) => [a[0], y, a[1]];
+    for (let r = 0; r < g.rails.length; r += 2) { const pl = g.rails[r].map(M);
+      for (let i = 1; i < pl.length; i++) { const a = pl[i - 1], b = pl[i], d = [b[0] - a[0], b[1] - a[1]], L = Math.hypot(...d) || 1, nr = [-d[1] / L * t.side, d[0] / L * t.side]; const ob = key === 'zh' ? off + 0.53 : off, A = [a[0] + nr[0] * ob, a[1] + nr[1] * ob], B = [b[0] + nr[0] * ob, b[1] + nr[1] * ob], Ak = [a[0] + nr[0] * (key === 'zh' ? off + 0.53 * 0.61 : off), a[1] + nr[1] * (key === 'zh' ? off + 0.53 * 0.61 : off)], Bk = [b[0] + nr[0] * (key === 'zh' ? off + 0.53 * 0.61 : off), b[1] + nr[1] * (key === 'zh' ? off + 0.53 * 0.61 : off)];
+        buis(kn(A, yT), kn(B, yT), 0.0225, alu); buis(kn(Ak, yK), kn(Bk, yK), 0.0175, alu); } } }
   // ladders: Vertiladder uit de ladderberekening, tegen de dichtstbijzijnde gevel, naar buiten
   const lads = [], focus = []; for (const l of (S.lad || [])) { if (l.page !== S.pageNum || l.x == null || l.type === 'OB-BRUG' || !tr.length) continue;
-    let best = null; for (const t of tr) { const P = t.pts.map(M), n = P.length, segs = t.closed ? n : n - 1; const p = M(l);
+    let best = null; const trL = tr.some(t => t.niveau === 'hoog') ? tr.filter(t => t.niveau !== 'laag') : tr; for (const t of trL) { const P = t.pts.map(M), n = P.length, segs = t.closed ? n : n - 1; const p = M(l);
       for (let i = 0; i < segs; i++) { const a = P[i], b = P[(i + 1) % n], d = [b[0] - a[0], b[1] - a[1]], L2 = d[0]*d[0] + d[1]*d[1] || 1; const u = Math.max(0, Math.min(1, ((p[0]-a[0])*d[0] + (p[1]-a[1])*d[1]) / L2)); const q = [a[0] + d[0]*u, a[1] + d[1]*u], dist = Math.hypot(p[0]-q[0], p[1]-q[1]);
         if (!best || dist < best.dist) { const L = Math.sqrt(L2); best = { dist, q, d: [d[0]/L, d[1]/L], uit: [d[1]/L * t.side, -d[0]/L * t.side] }; } } }
     if (!best || best.dist > 6) continue; const A = l.A || H, r = calcLadder({ A: Math.round(A * 1000), B: Math.round((l.B != null ? l.B : 0.3) * 1000), C: Math.round((l.C != null ? l.C : C) * 1000) }, ladOpt(l)); if (!r.g) continue;
@@ -4572,8 +4651,8 @@ function oorKnip(P) { const n = P.length; if (n < 3) return []; let A = 0; for (
     if (!ok) break; }
   if (idx.length === 3) out.push([idx[0], idx[1], idx[2]]); return out; }
 function d3Hoogte() { const med = (a) => { a = a.filter(x => x > 0).sort((p, q) => p - q); return a.length ? a[Math.floor(a.length / 2)] : null; };
-  const lA = med((S.lad || []).map(l => l.A || 0)), lC = med((S.lad || []).map(l => l.C || 0)), pl = (S.secLv || []).filter(x => x > 2 && x < 40);
-  return { H: lA || (pl.length ? Math.max(...pl) : 6), Hbron: lA ? 'mediaan A van de ladders' : pl.length ? 'hoogste peil uit de gevels/doorsneden' : 'aangenomen, niet gevonden', C: lC || 0.3, Cbron: lC ? 'mediaan C van de ladders' : 'aangenomen' }; }
+  const lR = med((S.lad || []).map(l => l.rand || 0)), lV = med((S.lad || []).filter(l => l.vertrek > 0.5).map(l => l.vertrek)), lA = med((S.lad || []).map(l => l.A || 0)), lC = med((S.lad || []).map(l => l.C || 0)), lB = med((S.lad || []).map(l => l.B || 0)), pl = (S.secLv || []).filter(x => x > 2 && x < 40);
+  return { H: lR || lA || (pl.length ? Math.max(...pl) : 6), Hl: lV, Hbron: lR ? 'peil van de dakrand bij de ladders' : lA ? 'mediaan A van de ladders' : pl.length ? 'hoogste peil uit de gevels/doorsneden' : 'aangenomen, niet gevonden', C: lC || 0.3, B: lB || 0.3, Cbron: lC ? 'mediaan C van de ladders' : 'aangenomen' }; }
 function d3Teken(cv, lab, mesh, st = D3) {
   const gl = cv._gl || (cv._gl = cv.getContext('webgl', { preserveDrawingBuffer: true, antialias: true })); const c2 = lab.getContext('2d'); c2.clearRect(0, 0, lab.width, lab.height);
   if (!gl) { c2.font = '14px sans-serif'; c2.fillStyle = '#b91c1c'; c2.fillText('Deze browser toont geen 3D.', 14, 30); return false; }
@@ -4588,7 +4667,7 @@ function d3Teken(cv, lab, mesh, st = D3) {
 function show3DDak() {
   const sc = scaleXY(); const pg = S.pages[S.pageNum]; if (!sc || !pg || !pg.traces.some(t => !t.manual && t.pts && t.pts.length > 1)) { modal('<h3>3D van het dak</h3><p>Eerst een tracé op dit blad en een schaal nodig. Met de hand ingegeven lengtes hebben geen vorm, die kan de app niet in 3D tonen.</p><button onclick="closeModal()">OK</button>'); return; }
   if (D3.file !== S.fileName) { D3.auto = true; D3.file = S.fileName; D3.H = null; }
-  if (D3.H == null || D3.auto) { const hh = d3Hoogte(); D3.H = hh.H; D3.C = hh.C; D3.auto = true; D3.bron = hh; }
+  if (D3.H == null || D3.auto) { const hh = d3Hoogte(); D3.H = hh.H; D3.C = hh.C; D3.B = hh.B; D3.Hl = hh.Hl; D3.auto = true; D3.bron = hh; }
   const mesh = d3Mesh(); const nL = (S.lad || []).filter(l => l.page === S.pageNum && l.type !== 'OB-BRUG').length;
   modal(`<h3>3D van het dak</h3>
   <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start"><div style="width:200px;font-size:12px">
@@ -4596,7 +4675,7 @@ function show3DDak() {
    <label style="display:block;margin-bottom:6px">Hoogte dakrand boven het dak, C (m)<input id="d3C" value="${fmt(D3.C, 2)}" style="width:100%;text-align:right"></label>
    <div class="mute">${D3.auto && D3.bron ? `Hoogte: ${esc(D3.bron.Hbron)}. C: ${esc(D3.bron.Cbron)}.` : 'Hoogtes met de hand ingegeven.'}</div>
    <div class="mute" style="margin-top:6px">${mesh.n} tracé(s), ${mesh.lads.length} van ${nL} ladder(s) getekend.${mesh.lads.some(l => l.gok) ? ' Ladders zonder A staan op de dakhoogte.' : ''}</div>
-   <div class="mute" style="margin-top:6px">Alle daken op één hoogte. Hoger en lager gelegen daken komen later.</div></div>
+   <div class="mute" style="margin-top:6px">${(pg.traces || []).some(t => t.niveau === 'laag') ? (D3.Hl != null ? `Lagere daken op ${fmtPeil(D3.Hl)} (vertrekpeil van de kooiladders).` : 'Lagere daken: hoogte niet gevonden, op dezelfde hoogte getekend.') : 'Alle daken op één hoogte.'}</div></div>
    <div style="flex:1;min-width:min(760px,80vw)"><div style="position:relative;height:560px;border:1px solid #ddd;border-radius:6px;overflow:hidden;background:#f2f6fa"><canvas id="d3Cv" style="position:absolute;inset:0;width:100%;height:100%"></canvas><canvas id="d3L" style="position:absolute;inset:0;width:100%;height:100%;cursor:grab;touch-action:none"></canvas></div>
    <div class="row" style="margin-top:6px"><button data-z="0.6,0.55">Schuin</button><button data-z="2.2,0.45">Andere kant</button><button data-z="0,1.5">Boven</button><button data-z="0,0.08">Voor</button><button id="d3Det" title="Inzoomen op een ladder of een hoek van het hekwerk">Detail</button><button id="d3Png">Beeld bewaren (png)</button></div>
    <div class="mute" style="font-size:12px">Sleep om te draaien, shift+slepen om te schuiven, scrol of knijp om te zoomen.</div></div></div>
@@ -4614,7 +4693,7 @@ function show3DDak() {
 async function d3PdfPage(doc) { const pg0 = S.pageNum; const pages = Object.keys(S.pages).map(Number).filter(pn => S.pages[pn].traces.some(t => !t.manual && t.pts && t.pts.length > 1)); if (!pages.length) return;
   const { StandardFonts, rgb } = PDFLib; const f = await doc.embedFont(StandardFonts.Helvetica), fb = await doc.embedFont(StandardFonts.HelveticaBold);
   if (D3.file !== S.fileName) { D3.auto = true; D3.file = S.fileName; D3.H = null; }
-  for (const pn of pages) { if (pn !== S.pageNum) { S.pageNum = pn; } if (D3.H == null || D3.auto) { const hh = d3Hoogte(); D3.H = hh.H; D3.C = hh.C; D3.auto = true; D3.bron = hh; } const mesh = d3Mesh(); if (!mesh) continue;
+  for (const pn of pages) { if (pn !== S.pageNum) { S.pageNum = pn; } if (D3.H == null || D3.auto) { const hh = d3Hoogte(); D3.H = hh.H; D3.C = hh.C; D3.B = hh.B; D3.Hl = hh.Hl; D3.auto = true; D3.bron = hh; } const mesh = d3Mesh(); if (!mesh) continue;
     const page = doc.addPage([842, 595]); page.drawText(`3D-voorbeeld${pages.length > 1 ? ' (pagina ' + pn + ')' : ''}`, { x: 40, y: 560, size: 14, font: fb });
     const cv = document.createElement('canvas'), lab = document.createElement('canvas'), k = document.createElement('canvas'); for (const c of [cv, lab, k]) { c.width = 1100; c.height = 900; }
     const st0 = { ...D3 }; let x = 40; const bb = mesh.b, rad = Math.max(Math.hypot(bb.x1 - bb.x0, bb.z1 - bb.z0) / 2, D3.H, 5), fp = (mesh.focus || [])[0]; // links het hele dak, rechts een detail (eerste ladder, anders een hoek)
@@ -4634,7 +4713,7 @@ async function addSections(files) {
   }
   if (S.secs.length) await secShow(S.secs.length - 1, 1);
   const al = S.secs.filter(q => !q.gelezen); for (let k = 0; k < al.length; k++) { setHint(`Gevels en doorsneden lezen (${k + 1}/${al.length})…`); await new Promise(r => setTimeout(r, 20)); try { await snedeLees(al[k]); } catch (e) { console.error(e); } }
-  if (al.length) setHint('Gevels en doorsneden gelezen. Klik op Ladders voor de maten per ladder.'); if (S.ladNaSnede) { S.ladNaSnede = false; showLadders(); } else ladderNote();
+  if (al.length) setHint('Gevels en doorsneden gelezen. Klik op Ladders voor de maten per ladder.'); if (al.length && S.delen && S.delen.open) delenAuto(); if (S.ladNaSnede) { S.ladNaSnede = false; showLadders(); } else { try { ladVul(); } catch (e) { console.error(e); } ladderNote(); }
 }
 function secLevels(items) {
   const re = /(^|[^\d,.])([+±-]\s?\d{1,2}[.,]\d{2,3})(?![\d])/g; const out = new Map();
@@ -4715,7 +4794,7 @@ $('fLoad').onchange = async (e) => {
   loadProject(data); save();
 };
 $('bHelp').onclick = help;
-$('bList').onclick = showStuklijst; $('bLad').onclick = showLadders; $('b3D').onclick = show3DDak;
+$('bList').onclick = showStuklijst; $('bLad').onclick = showLadders; $('b3D').onclick = show3DDak; $('bUndo').onclick = undo;
 $('bTour').onclick = () => showTour(0); $('lTour').onclick = (e) => { e.preventDefault(); showTour(0); };
 $('tour').addEventListener('mousedown', e => { if (e.target === $('tour')) $('tour').style.display = 'none'; });
 if (!localStorage.getItem('evo-meter:tour')) setTimeout(() => showTour(0), 300);
